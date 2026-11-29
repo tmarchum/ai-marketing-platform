@@ -34,6 +34,15 @@ import {
   POST_SIMILARITY_LIMIT,
 } from './_lib/planner-lib.js';
 import type { HolidaySpan, KeywordGroup } from './_lib/planner-lib.js';
+import {
+  catalogForBusiness,
+  isRealEventPhotoUrl,
+  pickImagePlan,
+  readStoredScene,
+  recentScenes,
+  sceneQualityChecks,
+} from './_lib/image-variety.js';
+import type { ImagePlan } from './_lib/image-variety.js';
 
 const app = express();
 
@@ -2660,6 +2669,109 @@ Return ONLY JSON: {"content": "full post text in Hebrew", "hashtags": ["#tag1", 
 // AUTO MEDIA GEN — Generate image for a specific post
 // ══════════════════════════════════════════════════════════════
 
+// Real event photos already in our storage: owner uploads, and files kept
+// under an event-photo prefix. Generated images (including the business
+// site's AI pictures) are not photos of an event.
+function walkPhotoFields(node: unknown, push: (u: unknown) => void, depth = 0) {
+  if (depth > 6 || node == null) return;
+  if (typeof node === 'string') { push(node); return; }
+  if (Array.isArray(node)) {
+    for (const x of node) walkPhotoFields(x, push, depth + 1);
+    return;
+  }
+  if (typeof node === 'object') {
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (/photo|image|media|gallery|upload/i.test(k)) walkPhotoFields(v, push, depth + 1);
+    }
+  }
+}
+
+async function collectRealEventPhotos(sb: any, biz: any, rows: any[]): Promise<{ url: string }[]> {
+  const urls: string[] = [];
+  const push = (u: unknown) => {
+    if (typeof u !== 'string' || !isRealEventPhotoUrl(u)) return;
+    const clean = u.split('?')[0];
+    if (!urls.includes(clean)) urls.push(clean);
+  };
+  for (const p of rows || []) {
+    push(p?.image_url);
+    if (Array.isArray(p?.image_variants)) for (const v of p.image_variants) push(v);
+    push(p?.performance?.image_scene?.photoUrl);
+  }
+  for (const bag of [biz?.business_profile, biz?.scan_result, biz?.full_scan_data]) walkPhotoFields(bag, push);
+  if (biz?.id && sb?.storage) {
+    for (const prefix of [`events/${biz.id}`, `event-photos/${biz.id}`, `real-photos/${biz.id}`]) {
+      try {
+        const { data, error } = await sb.storage.from('media').list(prefix, { limit: 100 });
+        if (error || !Array.isArray(data)) continue;
+        for (const f of data) {
+          if (!f?.name || !/\.(jpe?g|png|webp)$/i.test(f.name)) continue;
+          push(sb.storage.from('media').getPublicUrl(`${prefix}/${f.name}`).data.publicUrl);
+        }
+      } catch { /* no folder is not a photo library */ }
+    }
+  }
+  return urls.map(url => ({ url }));
+}
+
+async function resolveImageVariety(sb: any, args: {
+  businessName: string;
+  postText: string;
+  business: any;
+}): Promise<{ photo: ImagePlan | null; generated: ImagePlan } | null> {
+  const catalog = catalogForBusiness(args.businessName);
+  if (!catalog) return null;
+  let list: any[] = [];
+  try {
+    const { data, error } = await sb.from('content_posts')
+      .select('id, performance, scheduled_at, created_at, image_url, image_variants')
+      .eq('business_name', args.businessName)
+      .order('created_at', { ascending: false })
+      .limit(40);
+    if (!error && data) list = data;
+  } catch { /* an empty history still rotates off the repeated street scene */ }
+  const realPhotos = await collectRealEventPhotos(sb, args.business, list);
+  return pickImagePlan({
+    catalog,
+    postText: args.postText,
+    recent: recentScenes(list),
+    realPhotos,
+  });
+}
+
+// A real photo is used as the post image itself. The caption text is untouched,
+// and no headline strip is painted on, so it doesn't collapse back into the
+// generated look. Returns null when the file can't be read.
+async function publishRealEventPhoto(sb: any, post: any, plan: ImagePlan): Promise<any | null> {
+  if (!plan.photoUrl) return null;
+  const imgRes = await fetch(plan.photoUrl);
+  if (!imgRes.ok) return null;
+  const buf = Buffer.from(await imgRes.arrayBuffer());
+  if (buf.length < 1000 || buf.length > 12_000_000) return null;
+  const sharpMod = (await import('sharp')).default;
+  const jpg = await sharpMod(buf).rotate().resize({ width: 1080, withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
+  await sb.storage.createBucket('media', { public: true }).catch(() => {});
+  const fileName = `media/${post.user_id || 'anon'}/${Date.now()}-${post.id}-real.jpg`;
+  const { error: upErr } = await sb.storage.from('media').upload(fileName, jpg, { contentType: 'image/jpeg', upsert: true });
+  if (upErr) return null;
+  const url = sb.storage.from('media').getPublicUrl(fileName).data.publicUrl;
+  const gallery = mergeGallery([url], post.image_url, post.image_variants);
+  const at = new Date().toISOString();
+  const scene = { ...plan.scene, at };
+  const { error } = await sb.from('content_posts').update({
+    image_url: url,
+    image_prompt: 'real event photo',
+    image_variants: gallery,
+    performance: {
+      ...(post.performance || {}),
+      image_scene: scene,
+      image_qc: { pass: true, score: 8, problems: [], source: 'real_photo', at },
+    },
+  }).eq('id', post.id);
+  if (error) return null;
+  return { ok: true, url, variants: gallery, count: 1, source: 'real_photo', scene, prompt: plan.prompt, headline: '' };
+}
+
 // ══════════════════════════════════════════════════════════════
 // IMAGE QUALITY GATE
 // Images were reaching the queue with a blank white projection screen, an empty
@@ -2692,6 +2804,7 @@ function brandImageChecks(bizName: string, content = ''): string[] {
   ];
   if (/חידונ/.test(bizName)) return [
     'People sit still or pose; the activity is teams moving outdoors between stations, phones in hand.',
+    'It is the repeated composition: a stone pedestrian street at sunset or golden hour, kids and families walking toward the camera, and a white or blank caption strip along the bottom.',
   ];
   return [];
 }
@@ -2797,7 +2910,27 @@ app.post('/api/posts/:id/generate-media', async (req: any, res) => {
     const postContent = (post.content || '').slice(0, 800);
     const postTheme = ((post.performance || {}).calendar_meta || {}).theme || '';
 
-    const sceneDescription = ((claudeKey || geminiKey) && !isMemorialPost)
+    // The scene is chosen here, from the business catalog and the last posts,
+    // before any model gets to invent "a street at sunset". Memorial posts keep
+    // their own brief. A real event photo, when one is due, replaces generation.
+    const imageVariety = isMemorialPost ? null : await resolveImageVariety(sb, {
+      businessName: bizName,
+      postText: [post.content || '', postTheme, String(calMeta.service || '')].join('\n'),
+      business: biz,
+    });
+    if (imageVariety?.photo) {
+      try {
+        const applied = await publishRealEventPhoto(sb, post, imageVariety.photo);
+        if (applied) return res.json(applied);
+      } catch (e: any) {
+        console.error('[real-photo] using a generated scene instead:', e?.message || e);
+      }
+    }
+    const varietyLock = imageVariety?.generated ?? null;
+
+    const sceneDescription = varietyLock
+      ? varietyLock.prompt
+      : ((claudeKey || geminiKey) && !isMemorialPost)
       ? await (async () => {
           const claudeMessage = `You write photography briefs in the style of REAL Israeli documentary photographers (think: actual brand pages, lifestyle photographers shooting community events). NOT corporate stock. NOT LinkedIn-style.
 
@@ -2864,7 +2997,8 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
         ? `\nORIGINAL HEBREW SCENE — match these specifics exactly:\n${hebrewScene}\n`
         : '';
       let brandRules = '';
-      if (isQuiz) brandRules = `🏃 MANDATORY for ${bizName} (חידונאים / חידוניווט) — OUTDOOR SMARTPHONE QUEST in a REAL Israeli neighborhood at NEIGHBORHOOD SCALE (not festival-scale). The IMAGE MUST VARY across posts. Pick ONE archetype based on the post topic:
+      if (isQuiz && varietyLock) brandRules = varietyLock.reinforcement;
+      else if (isQuiz) brandRules = `🏃 MANDATORY for ${bizName} (חידונאים / חידוניווט) — OUTDOOR SMARTPHONE QUEST in a REAL Israeli neighborhood at NEIGHBORHOOD SCALE (not festival-scale). The IMAGE MUST VARY across posts. Pick ONE archetype based on the post topic:
 
    ARCHETYPE A — kids race (5-15 children, 8-13yo): 2-3 small teams of 3-4 children each running between landmarks, one per team gripping a smartphone at chest height, schoolyard or neighborhood plaza
    ARCHETYPE B — teen group huddle (4-6 teens, 13-17yo): teenagers leaning over a single smartphone someone is holding, animated discussion, pointing at the screen and at a landmark, dusty park bench area
@@ -2896,7 +3030,7 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
    ❌ Adults-only crowds with no kids/teens visible
    ❌ ANY readable sign, street sign, banner, poster, shop sign, flag lettering, signpost or billboard: if a sign must exist it is blank or seen only from behind. AI-drawn signs come out as garbled gibberish and fail quality control.
 `;
-      if (isQuiz && /גמלא|גיל השלישי|סבא|סבתא|מילואים|יחידה|מתנדב|עובדים|בוגרים|דיור מוגן/.test(`${post.content || ''} ${sceneSource || ''}`)) {
+      if (isQuiz && !varietyLock && /גמלא|גיל השלישי|סבא|סבתא|מילואים|יחידה|מתנדב|עובדים|בוגרים|דיור מוגן/.test(`${post.content || ''} ${sceneSource || ''}`)) {
         brandRules += `
    ⚠️ THIS POST IS FOR AN ADULT AUDIENCE (seniors, grandparents with grandchildren, a military unit, volunteers or employees). This OVERRIDES the rules above about kids, running and sitting: the primary subjects are those adults. Seniors (65-85): a small group walking slowly through a real Israeli neighbourhood, some with a cane or light walker, a guide pointing at a landmark, one person holding a phone, relaxed smiles. Grandparents with grandchildren: the generations side by side, phone passed between them. Unit or volunteers: 8-15 adults in casual clothes in a team. Adults-only IS allowed here. Movement is a calm walk between stops, not running. Everything else stays: real Israeli setting, no text, no logos.
 `;
@@ -2954,11 +3088,15 @@ SCENE TO CAPTURE:
 ${scene}
 ${hebrewBlock}
 ${brandRules}
-Style: editorial documentary photography — slight motion blur on moving subjects, candid framing, Israeli sunlight (harsh midday OR warm golden hour), real-feeling skin/clothes/sweat.
+${varietyLock ? `Style: ${varietyLock.styleLine}
+
+⛔ ABSOLUTELY NO text, writing, letters, numbers, logos, signs, captions, banners, watermarks, or a white or blank caption strip. Any letters drawn here come out as gibberish.
+
+Composition: fill the frame with the outdoor action. The bottom of the photo is ground, path, sand, or grass — never a white, blank, or pale caption strip, banner, or empty panel.` : `Style: editorial documentary photography — slight motion blur on moving subjects, candid framing, Israeli sunlight (harsh midday OR warm golden hour), real-feeling skin/clothes/sweat.
 
 ⛔ ABSOLUTELY NO text, writing, letters, numbers, logos, signs, captions, banners, watermarks, or English/Latin words anywhere in the image — not even as a placeholder, not even small in a corner. The image is delivered as-is and any text Imagen draws appears as literal English/gibberish.
 
-Composition: action in the upper-2/3 of the frame; keep the bottom 1/3 as a calm, photogenic area — sky, blurred grass/sand, smooth water, soft bokeh — clean and visually quiet. Do NOT draw a banner, badge, sign, plaque, or any rectangular zone in the bottom area; just keep it scenically clean.`;
+Composition: action in the upper-2/3 of the frame; keep the bottom 1/3 as a calm, photogenic area — sky, blurred grass/sand, smooth water, soft bokeh — clean and visually quiet. Do NOT draw a banner, badge, sign, plaque, or any rectangular zone in the bottom area; just keep it scenically clean.`} `;
     }
 
     // The scene is written by an LLM from the post text, and cinema posts name the
@@ -2969,7 +3107,7 @@ Composition: action in the upper-2/3 of the frame; keep the bottom 1/3 as a calm
     const scene = isCinema
       ? String(sceneDescription).replace(/[^.,;]*(projector|projection equipment|beamer)s?[^.,;]*[.,;]?/gi, '')
       : sceneDescription;
-    const finalPrompt = buildImagePrompt(scene, sceneSource) + (isCinema
+    const finalPrompt = buildImagePrompt(scene, varietyLock ? '' : sceneSource) + (isCinema
       ? `
 
 FINAL CHECK: the space between the audience and the glowing screen is empty open grass. No equipment, device, table or tripod anywhere in front of the screen.`
@@ -2981,7 +3119,9 @@ FINAL CHECK: the space between the audience and the glowing screen is empty open
 
     async function generateOne(seed: number): Promise<{ base64: string | null; contentType: string; error: string }> {
       let lastError = '';
-      const promptWithSeed = seed > 0 ? `${finalPrompt}\n\n(slightly different angle/composition)` : finalPrompt;
+      const promptWithSeed = seed > 0
+        ? `${finalPrompt}\n\n${varietyLock ? 'VARIATION: keep the same place, the same light, and the same shot. Change only the exact moment.' : '(slightly different angle/composition)'}`
+        : finalPrompt;
       // Imagen 4 first — better photojournalistic / editorial style, less corporate-stock bias.
       // Nano Banana (gemini-2.5-flash-image) fallback for Hebrew-text rendering or when Imagen rate-limited.
       try {
@@ -3030,7 +3170,14 @@ FINAL CHECK: the space between the audience and the glowing screen is empty open
     // ── CACHE LOOKUP — use deterministic input (topic + headline + brand color),
     //    not the LLM-enhanced finalPrompt (which is non-deterministic).
     const wantFresh = req.query.force === '1' || req.body?.force === true;
-    const imageCacheKey = mediaCacheKey('image', ['v2-font', post.business_id || post.business_name, topic.slice(0, 500), hebrewHeadline, brandColor]);
+    const imageCacheKey = mediaCacheKey('image', [
+      varietyLock ? 'v3-scene' : 'v2-font',
+      post.business_id || post.business_name,
+      topic.slice(0, 500),
+      hebrewHeadline,
+      brandColor,
+      varietyLock?.scene.signature || '',
+    ]);
     let cacheHit = false;
     let uploaded: string[] = [];
     if (!wantFresh) {
@@ -3069,8 +3216,9 @@ FINAL CHECK: the space between the audience and the glowing screen is empty open
       if (out !== raw) drawn.add(final);
       return final;
     }));
+    const sceneChecks = varietyLock?.checks || [];
     const judgeAll = (bufs: Buffer[]) => claudeKey
-      ? Promise.all(bufs.map(b => judgeImage(claudeKey, b, post.content || topic, drawn.has(b) ? hebrewHeadline : '', brandImageChecks(post.business_name || '', post.content || ''))))
+      ? Promise.all(bufs.map(b => judgeImage(claudeKey, b, post.content || topic, drawn.has(b) ? hebrewHeadline : '', [...brandImageChecks(post.business_name || '', post.content || ''), ...sceneChecks])))
       : Promise.resolve(bufs.map(() => null));
 
     let finals = await compose(successful as any);
@@ -3115,7 +3263,11 @@ FINAL CHECK: the space between the audience and the glowing screen is empty open
       image_url: uploaded[0],
       image_prompt: finalPrompt,
       image_variants: gallery,
-      performance: { ...(post.performance || {}), image_qc: topVerdict ? { ...topVerdict, at: new Date().toISOString() } : null },
+      performance: {
+        ...(post.performance || {}),
+        image_qc: topVerdict ? { ...topVerdict, at: new Date().toISOString() } : null,
+        ...(varietyLock ? { image_scene: { ...varietyLock.scene, at: new Date().toISOString() } } : {}),
+      },
     }).eq('id', postId);
 
     res.json({
@@ -3125,6 +3277,7 @@ FINAL CHECK: the space between the audience and the glowing screen is empty open
       count: uploaded.length,
       prompt: finalPrompt,
       headline: hebrewHeadline,
+      scene: varietyLock?.scene || null,
       font: fontStatus,
       cache: { hit: cacheHit, key: imageCacheKey.slice(0, 12) },
     });
@@ -3939,7 +4092,10 @@ app.post('/api/posts/:id/judge-image', async (req: any, res) => {
     // that was actually meant to be drawn.
     const calMeta = (post.performance || {}).calendar_meta || {};
     const headline = pickOverlayHeadline(calMeta);
-    const v = await judgeImage(claudeKey, jpeg, post.content || '', headline, brandImageChecks(post.business_name || '', post.content || ''));
+    const storedScene = readStoredScene((post.performance || {}).image_scene);
+    const sceneCat = catalogForBusiness(post.business_name || '');
+    const sceneChecks = storedScene && sceneCat ? sceneQualityChecks(sceneCat, storedScene) : [];
+    const v = await judgeImage(claudeKey, jpeg, post.content || '', headline, [...brandImageChecks(post.business_name || '', post.content || ''), ...sceneChecks]);
     if (v) await sb.from('content_posts').update({
       performance: { ...(post.performance || {}), image_qc: { ...v, at: new Date().toISOString() } },
     }).eq('id', post.id);
@@ -4585,17 +4741,9 @@ app.get('/api/cron/media-fill', async (req: any, res) => {
             performance: { ...(p.performance || {}), qc_retries: (p.performance?.qc_retries || 0) + 1 },
           }).eq('id', p.id);
         }
-        // On a QC retry the same scene tends to fail the same way (e.g. garbled
-        // signs). Swap to a different, sign-free archetype scene for quiz posts.
-        let retryBody = '{}';
-        if (p.retry && p.business_name === 'החידונאים') {
-          const alt = [
-            'Close-up from behind of 3-4 children huddled over one smartphone in a dusty Israeli neighbourhood park, eucalyptus trees, golden hour. No signs, no text anywhere.',
-            'Two small teams of children running along a limestone-walled neighbourhood path, one child per team gripping a phone at chest height. No signs, no text anywhere.',
-            'A multi-generational family walking together on a quiet Israeli sidewalk, the child in the middle holding the phone, parent pointing at an old stone building. No signs, no text anywhere.',
-          ];
-          retryBody = JSON.stringify({ scene: alt[(p.performance?.qc_retries || 0) % alt.length] });
-        }
+        // A failed image is regenerated by the variety picker, which reads the
+        // scene stored on this post and chooses a different one.
+        const retryBody = '{}';
         const r = await fetch(`${PROD_URL}/api/posts/${p.id}/generate-media?variants=${p.retry ? 2 : 1}${p.retry ? '&force=1' : ''}`, {
           method: 'POST', headers: internalHeaders, body: retryBody,
         });
