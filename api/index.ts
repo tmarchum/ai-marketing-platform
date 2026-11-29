@@ -2997,7 +2997,7 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
         ? `\nORIGINAL HEBREW SCENE — match these specifics exactly:\n${hebrewScene}\n`
         : '';
       let brandRules = '';
-      if (isQuiz && varietyLock) brandRules = varietyLock.reinforcement;
+      if ((isQuiz || isCinema) && varietyLock) brandRules = varietyLock.reinforcement;
       else if (isQuiz) brandRules = `🏃 MANDATORY for ${bizName} (חידונאים / חידוניווט) — OUTDOOR SMARTPHONE QUEST in a REAL Israeli neighborhood at NEIGHBORHOOD SCALE (not festival-scale). The IMAGE MUST VARY across posts. Pick ONE archetype based on the post topic:
 
    ARCHETYPE A — kids race (5-15 children, 8-13yo): 2-3 small teams of 3-4 children each running between landmarks, one per team gripping a smartphone at chest height, schoolyard or neighborhood plaza
@@ -3035,7 +3035,7 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
    ⚠️ THIS POST IS FOR AN ADULT AUDIENCE (seniors, grandparents with grandchildren, a military unit, volunteers or employees). This OVERRIDES the rules above about kids, running and sitting: the primary subjects are those adults. Seniors (65-85): a small group walking slowly through a real Israeli neighbourhood, some with a cane or light walker, a guide pointing at a landmark, one person holding a phone, relaxed smiles. Grandparents with grandchildren: the generations side by side, phone passed between them. Unit or volunteers: 8-15 adults in casual clothes in a team. Adults-only IS allowed here. Movement is a calm walk between stops, not running. Everything else stays: real Israeli setting, no text, no logos.
 `;
       }
-      if (isCinema) brandRules = `🎬 MANDATORY for ${bizName} (Moving Cinema / קולנוע נודד) — INFLATABLE CINEMA, OUTDOORS OR INDOORS, at a REALISTIC NEIGHBORHOOD/EVENT scale (NOT concert/festival scale). The service runs in closed venues too (senior clubs, day centers, assisted-living halls, community halls, school multipurpose rooms, sports halls, ceremony halls, winter/rainy-day events). If the post text or the scene brief mentions an indoor or closed venue, seniors/pensioners, a hall, a ceremony, winter or rain, you MUST pick an INDOOR archetype (G, H, I or J) — never put such a post in a park. Otherwise pick an outdoor one. Pick ONE archetype:
+      if (isCinema && !varietyLock) brandRules = `🎬 MANDATORY for ${bizName} (Moving Cinema / קולנוע נודד) — INFLATABLE CINEMA, OUTDOORS OR INDOORS, at a REALISTIC NEIGHBORHOOD/EVENT scale (NOT concert/festival scale). The service runs in closed venues too (senior clubs, day centers, assisted-living halls, community halls, school multipurpose rooms, sports halls, ceremony halls, winter/rainy-day events). If the post text or the scene brief mentions an indoor or closed venue, seniors/pensioners, a hall, a ceremony, winter or rain, you MUST pick an INDOOR archetype (G, H, I or J) — never put such a post in a park. Otherwise pick an outdoor one. Pick ONE archetype:
 
    ARCHETYPE A — backyard family screening (4-8 people): one family on blankets/beanbags in their own backyard, parents and 2-3 kids in pajamas, kids leaning back in awe, inflatable screen glowing in the corner of the yard
    ARCHETYPE B — neighborhood community event (15-30 people MAX): several family groups on blankets across a kibbutz lawn or schoolyard, all facing the inflatable screen, fairy lights strung between trees
@@ -3059,7 +3059,7 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
    ✅ CLEAN SIGHTLINE: between the audience and the screen there is only open grass (outdoors) or open floor (indoors) — no table, tripod, box, device or equipment of any kind. The screen glows on its own, lit from behind; nothing stands in front of it.
    🚫 FORBIDDEN: rows of fixed cinema-theatre seats | TV screens | empty venues | a scene where the inflatable screen is not visible | suits | concert-scale crowds (max 30 visible people) | religious styling | a park or lawn when the post is about an indoor venue
 `;
-      if (isCinema && /אולם|גמלא|מועדון|בית אבות|דיור מוגן|חורף|גשם|סגור|מתנ"ס|מתנס|טקס|חדר/.test(`${post.content || ''} ${sceneSource || ''}`)) {
+      if (isCinema && !varietyLock && /אולם|גמלא|מועדון|בית אבות|דיור מוגן|חורף|גשם|סגור|מתנ"ס|מתנס|טקס|חדר/.test(`${post.content || ''} ${sceneSource || ''}`)) {
         brandRules += `
    ⚠️ THIS POST IS ABOUT A CLOSED VENUE, WINTER OR A CEREMONY. You MUST pick INDOOR archetype G, H, I or J: an enclosed hall with walls, a ceiling and windows, people in autumn/winter clothes (cardigans, jackets) if relevant, the inflatable screen glowing inside the room. NOT a park, NOT a lawn, NOT grass, NOT an evening sky, NOT summer clothing. The outdoor archetypes A-F are forbidden for this post.
 `;
@@ -3092,7 +3092,7 @@ ${varietyLock ? `Style: ${varietyLock.styleLine}
 
 ⛔ ABSOLUTELY NO text, writing, letters, numbers, logos, signs, captions, banners, watermarks, or a white or blank caption strip. Any letters drawn here come out as gibberish.
 
-Composition: fill the frame with the outdoor action. The bottom of the photo is ground, path, sand, or grass — never a white, blank, or pale caption strip, banner, or empty panel.` : `Style: editorial documentary photography — slight motion blur on moving subjects, candid framing, Israeli sunlight (harsh midday OR warm golden hour), real-feeling skin/clothes/sweat.
+Composition: fill the frame with the action. The bottom of the photo is ground, floor, path, sand, or grass — never a white, blank, or pale caption strip, banner, or empty panel.` : `Style: editorial documentary photography — slight motion blur on moving subjects, candid framing, Israeli sunlight (harsh midday OR warm golden hour), real-feeling skin/clothes/sweat.
 
 ⛔ ABSOLUTELY NO text, writing, letters, numbers, logos, signs, captions, banners, watermarks, or English/Latin words anywhere in the image — not even as a placeholder, not even small in a corner. The image is delivered as-is and any text Imagen draws appears as literal English/gibberish.
 
@@ -3105,12 +3105,12 @@ Composition: action in the upper-2/3 of the frame; keep the bottom 1/3 as a calm
     // equipment from the scene and restate the sightline last, where it weighs most.
     const isCinema = /קולנוע/.test(post.business_name || '');
     const scene = isCinema
-      ? String(sceneDescription).replace(/[^.,;]*(projector|projection equipment|beamer)s?[^.,;]*[.,;]?/gi, '')
+      ? String(sceneDescription).replace(/[^.,;]*\b(projector|projection equipment|beamer)s?\b[^.,;]*[.,;]?/gi, '')
       : sceneDescription;
     const finalPrompt = buildImagePrompt(scene, varietyLock ? '' : sceneSource) + (isCinema
       ? `
 
-FINAL CHECK: the space between the audience and the glowing screen is empty open grass. No equipment, device, table or tripod anywhere in front of the screen.`
+FINAL CHECK: the space between the audience and the glowing screen is empty open grass or floor. No equipment, device, table or tripod anywhere in front of the screen.`
       : '');
 
     // 2. Generate N image variants via Gemini (default 3)

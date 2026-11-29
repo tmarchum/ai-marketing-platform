@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CINEMA_CATALOG,
   HIDONAIM_CATALOG,
   catalogForBusiness,
   isRealEventPhotoUrl,
@@ -37,7 +38,7 @@ test('Hidonaim catalog covers the activities, audiences, places, and shots the b
 test('catalog is selected by business name and other businesses are left alone', () => {
   assert.equal(catalogForBusiness('החידונאים')?.key, 'hidonaim');
   assert.equal(catalogForBusiness('חידוניווט')?.key, 'hidonaim');
-  assert.equal(catalogForBusiness('הקולנוע הנודד'), null);
+  assert.equal(catalogForBusiness('הקולנוע הנודד')?.key, 'cinema');
   assert.equal(catalogForBusiness('צייד טיסות'), null);
 });
 
@@ -232,4 +233,31 @@ test('real-photo detection keeps owner uploads and drops generated images', () =
   assert.equal(isRealEventPhotoUrl('https://cdn.example/Gemini_Generated_Image_abc.png'), false);
   assert.equal(isRealEventPhotoUrl('https://cdn.example/logo.png'), false);
   assert.equal(isRealEventPhotoUrl(''), false);
+});
+
+test('cinema: an outdoor post never lands in a hall, and a hall post always does', () => {
+  const outdoor = pickImagePlan({ catalog: CINEMA_CATALOG, postText: 'ערב סרט בקיץ בגינה', recent: [] }).generated;
+  assert.ok(!['community-hall', 'senior-hall', 'gym', 'multipurpose', 'winter-hall'].includes(outdoor.scene.location), outdoor.scene.location);
+  const senior = pickImagePlan({ catalog: CINEMA_CATALOG, postText: 'הקרנה במועדון גמלאים', recent: [] }).generated;
+  assert.equal(senior.scene.location, 'senior-hall');
+  assert.match(senior.prompt, /INDOORS/);
+});
+
+test('cinema: consecutive posts rotate place, light, and shot', () => {
+  let recent: ImageSceneRecord[] = [];
+  const seen: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const g = pickImagePlan({ catalog: CINEMA_CATALOG, postText: 'ערב סרט', recent }).generated;
+    seen.push(g.scene.composition);
+    recent = [g.scene, ...recent];
+  }
+  assert.equal(new Set(seen).size, 6);
+  assert.ok(new Set(seen.map(c => c.split('|')[0])).size >= 3, 'places should vary');
+});
+
+test('cinema prompt keeps the screen and sightline rules', () => {
+  const g = pickImagePlan({ catalog: CINEMA_CATALOG, postText: 'ערב סרט', recent: [] }).generated;
+  assert.match(g.reinforcement, /INFLATABLE screen/);
+  assert.match(g.reinforcement, /Nothing stands between the audience and the screen/);
+  assert.ok(g.checks.some(c => /inflatable screen/.test(c)));
 });

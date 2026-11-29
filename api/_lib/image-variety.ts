@@ -10,6 +10,8 @@ export type SceneDim = {
   label: string;
   prompt: string;
   hints: string[];
+  /** Eligible only when the post text matches one of its hints (e.g. an indoor venue). */
+  requireHint?: boolean;
 };
 
 export type ImageSceneRecord = {
@@ -38,6 +40,12 @@ export type Catalog = {
   burnedPairs: { location: string; timeOfDay: string }[];
   constraints: string;
   forbiddenLook: string;
+  /** Opening line of the generated prompt. Defaults to the riddle-quest line. */
+  intro?: string;
+  /** Replaces the default "outdoors, no sitting" quality checks. */
+  baseChecks?: string[];
+  /** Let the post text choose the place (and exclude hint-gated places otherwise). */
+  placeFromText?: boolean;
 };
 
 export type ImagePlan = {
@@ -225,8 +233,119 @@ export const HIDONAIM_CATALOG: Catalog = {
   ],
 };
 
+// הקולנוע הנודד — inflatable-screen screenings, outdoors and in closed halls.
+// Two service tiers exist (1,500 ₪ frame-screen rental vs 4,500 ₪+ full service);
+// the images never show prices and keep both looks plausible.
+const CINEMA_ALWAYS = 'A large freestanding INFLATABLE screen (about 5 m) is clearly visible, glowing, showing a colourful, blurred film frame — never blank white, never a TV. The audience faces the screen with its warm light on their faces. Relaxed posture is correct here: lying on blankets, on beanbags, in armchairs or chairs. Nothing stands between the audience and the screen: no table, tripod, projector, laptop or any equipment (projection is from behind the screen). Realistic event scale: at most about 30 visible people. Secular, casual Israelis, mixed Mediterranean features, real bodies and ages, no religious dress, no suits. No readable text, signs, logos or titles anywhere.';
+
+const CINEMA_FORBIDDEN = 'rows of fixed cinema-theatre seats, a TV or monitor, a blank screen, equipment in front of the audience, a concert-size crowd, or a posed group looking at the camera';
+
+export const CINEMA_CATALOG: Catalog = {
+  key: 'cinema',
+  placeFromText: true,
+  intro: 'Photorealistic documentary photograph, square, of one moment at an Israeli inflatable-screen cinema screening.',
+  constraints: CINEMA_ALWAYS,
+  forbiddenLook: CINEMA_FORBIDDEN,
+  baseChecks: [
+    'Fail if the inflatable screen is not visible, is blank, or is a TV; if any equipment (projector, table, tripod, laptop) stands between the audience and the screen; or if there are fixed cinema-theatre seats.',
+    'Fail if any readable text, sign or logo appears, or if people are lined up posing for the camera.',
+  ],
+  burnedPairs: [],
+  themes: [
+    dim('kids-night', 'kids film night',
+      'A children’s film night: kids of mixed ages on blankets and beanbags, mouths open, one pointing at the screen, a parent behind them.', ['ילדים', 'ילדי', 'סרט לילדים']),
+    dim('family-night', 'family night',
+      'A family movie night: parents and children in one cluster, someone sharing snacks, a child asleep on a parent’s lap.', ['משפח']),
+    dim('hanukkah', 'Hanukkah',
+      'A Hanukkah screening: a chanukiah glowing nearby, a sufganiyah in someone’s hand, winter jackets, the screen showing a bright animated frame.', ['חנוכה', 'חנוכיה', 'סופגני']),
+    dim('purim', 'Purim',
+      'A Purim screening: children and adults in simple homemade costumes watching, masks pushed up, colour everywhere, no readable banners.', ['פורים', 'תחפושת']),
+    dim('independence', 'Independence Day',
+      'An Independence Day screening: small Israeli flags seen from a distance with no text, picnic blankets, a festive relaxed evening.', ['יום העצמאות', 'עצמאות']),
+    dim('lag-baomer', 'Lag BaOmer',
+      'A Lag BaOmer evening: a small bonfire far from the screen at the edge of the frame, families on blankets, smoke and sparks in the dark.', ['ל"ג בעומר', 'לג בעומר', 'מדורה']),
+    dim('summer-break', 'summer break',
+      'A summer-break screening: kids in shorts and sandals, ice-lollies, a warm night, bare feet on the ground.', ['חופש הגדול', 'חופשה', 'קיץ']),
+    dim('school-ceremony', 'school ceremony',
+      'A school end-of-year or ceremony screening: students and teachers together, graduates in smart-casual clothes, a festive relaxed mood.', ['טקס', 'סיום שנה', 'מסיבת סיום', 'בוגרים']),
+    dim('company-evening', 'company evening',
+      'A company evening: coworkers in casual clothes on beanbags with drinks, laughing together, no suits and no name tags.', ['חברה', 'עובדים', 'גיבוש', 'אירוע חברה']),
+    dim('seniors-afternoon', 'seniors’ afternoon',
+      'A seniors’ afternoon film: older Israelis (65-85) in comfortable chairs, smiling and chatting, a volunteer serving tea. Warm and dignified, never sad or clinical.', ['גמלא', 'גיל הזהב', 'גיל השלישי', 'בית אבות', 'דיור מוגן', 'מועדון']),
+    dim('birthday', 'birthday screening',
+      'A birthday screening in a yard: a handful of kids and parents on blankets, a balloon tied to a chair, the birthday child in the middle.', ['יום הולדת']),
+    dim('proposal', 'romantic evening',
+      'A romantic screening: one or two couples close on a blanket, a glass in hand, intimate low light.', ['הצעת נישואין', 'הצעה', 'רומנטי', 'זוג']),
+    dim('municipal-event', 'municipal community event',
+      'A municipal community screening: neighbours of mixed ages in small family clusters, a few volunteers walking around, a calm local atmosphere.', ['רשות', 'עירייה', 'מועצה', 'מתנ"ס', 'מתנס', 'קהילה', 'שכונ']),
+    dim('self-setup', 'screen set up by the customer',
+      'A hosted home screening: a family or friends who set up the screen themselves in their own space, a person smoothing the screen fabric, a ladder or sandbags nearby, relaxed pride.', ['השכרה', 'איסוף עצמי', 'מסך ומקרן']),
+    dim('setup-crew', 'setup crew',
+      'The crew at work: one or two technicians in plain dark T-shirts inflating and positioning the screen, cables taped down, the projector out of sight behind it, early guests just arriving.', ['הקמה', 'מפעיל', 'פורשים', 'מתקינים']),
+  ],
+  audiences: [
+    dim('families', 'families', 'Families with children of mixed ages, parents relaxed behind the kids.', ['משפח', 'ילדים']),
+    dim('seniors', 'seniors', 'Seniors aged 65-85, some with canes, relaxed and sociable.', ['גמלא', 'גיל הזהב', 'גיל השלישי', 'בית אבות', 'דיור מוגן']),
+    dim('schoolkids', 'school kids', 'A class of 8-12 year olds with a teacher at the edge of the frame.', ['בית ספר', 'כיתה', 'תלמיד']),
+    dim('coworkers', 'coworkers', 'A team of 10-20 adults who work together, in casual clothes.', ['עובדים', 'חברה', 'צוות']),
+    dim('couples', 'couples', 'Two to four people in couples, close together.', ['זוג', 'רומנטי', 'הצעת נישואין']),
+    dim('neighbours', 'neighbours', 'Neighbours of mixed ages in small groups, some meeting for the first time.', ['שכונ', 'קהילה', 'תושבים', 'רשות']),
+  ],
+  locations: [
+    dim('kibbutz-lawn', 'a kibbutz lawn',
+      'OUTDOORS on a kibbutz lawn: green grass, mature shade trees, low paths, a dining-hall wall far behind.', []),
+    dim('schoolyard', 'a schoolyard',
+      'OUTDOORS in a schoolyard: sandy ground, chain-link fence, a basketball hoop far in the background, a school building wall.', []),
+    dim('backyard', 'a private backyard',
+      'OUTDOORS in a private backyard: a fence, a lemon tree, plastic chairs, strings of fairy lights.', []),
+    dim('beach', 'a beach',
+      'OUTDOORS on a beach or promenade: sand underfoot, the dark sea behind the screen, the screen’s glow on the sand.', []),
+    dim('park', 'a public park',
+      'OUTDOORS in an Israeli public park: eucalyptus or ficus, dry grass, a path with lamp posts.', []),
+    dim('courtyard', 'a courtyard',
+      'OUTDOORS in an apartment-block or company courtyard: limestone walls, potted plants, an open paved yard.', []),
+    dim('rooftop', 'a rooftop or terrace',
+      'OUTDOORS on a roof terrace: city lights in the distance, a low parapet, wooden decking.', []),
+    dim('community-hall', 'a community hall',
+      'INDOORS in a community-centre hall (matnas): walls, a ceiling, windows, stacked chairs along one wall, a tidy stage.', ['אולם', 'מתנ"ס', 'מתנס', 'מרכז קהילתי', 'קהילתי']),
+    dim('senior-hall', 'a senior club hall',
+      'INDOORS in a bright senior-club or assisted-living hall: armchairs in a loose semicircle, curtains half drawn, a tea table at the side.', ['גמלא', 'גיל הזהב', 'גיל השלישי', 'בית אבות', 'דיור מוגן', 'מועדון']),
+    dim('gym', 'a school gym',
+      'INDOORS in a school sports hall: painted floor lines, a basketball hoop, mats on the floor, high windows.', ['אולם ספורט', 'חדר ספורט', 'מקורה']),
+    dim('multipurpose', 'a multipurpose room',
+      'INDOORS in a school multipurpose room: long tables pushed aside, low chairs, children’s artwork with no readable words.', ['רב תכליתי', 'חדר']),
+    dim('winter-hall', 'a hall on a rainy day',
+      'INDOORS in a hall on a winter or rainy day: rain on the windows, people in jackets and cardigans, warm lights.', ['חורף', 'גשם', 'גשום', 'סגור']),
+  ].map(d => (d.prompt.startsWith('INDOORS') ? { ...d, requireHint: true } : d)),
+  times: [
+    dim('blue-dusk', 'blue dusk',
+      'Blue dusk: outdoors a deep blue sky just after sunset; indoors the lights are dimmed and the screen starts to be the brightest thing.', []),
+    dim('screen-glow', 'screen glow in the dark',
+      'Full dark: the glowing screen is the main light source; faces are lit only by it. Outdoors a few fairy lights; indoors the room lights are off.', []),
+    dim('golden', 'golden hour',
+      'Golden hour before the film starts: outdoors warm low sun on faces; indoors warm late-afternoon light through the windows.', []),
+    dim('sunset-afterglow', 'sunset afterglow',
+      'Sunset afterglow: outdoors an orange-violet sky behind the screen; indoors warm lowered lamps.', []),
+    dim('overcast-evening', 'soft overcast evening',
+      'Soft overcast evening: outdoors even grey-blue light, no strong shadows; indoors bright diffuse daylight through curtains.', []),
+  ],
+  shots: [
+    dim('wide-glow', 'wide shot with the glowing screen',
+      'A wide environmental shot: the glowing screen and the audience in front of it, the surrounding place clearly visible.', []),
+    dim('faces', 'faces lit by the screen',
+      'A tight close-up on three or four faces lit by the screen’s glow: laughter, wonder, surprise. Shallow depth of field, the screen as soft colour behind.', []),
+    dim('from-behind', 'over the audience’s shoulders',
+      'Shot from behind the audience: heads and shoulders in silhouette in the foreground, the large glowing screen ahead.', []),
+    dim('detail', 'hands and details',
+      'A close detail: hands sharing popcorn or a blanket pulled up, a child’s feet, a paper cup, the glow just visible beyond. Shallow depth of field.', []),
+    dim('high-angle', 'high angle',
+      'A high-angle shot from a slight elevation looking down on the audience and the lit screen, the layout of the place visible.', []),
+  ],
+};
+
 export function catalogForBusiness(name: string): Catalog | null {
   if (/חידונ|חידוניווט|hidonaim|chidonivut/i.test(name || '')) return HIDONAIM_CATALOG;
+  if (/קולנוע|moving.?cinema/i.test(name || '')) return CINEMA_CATALOG;
   return null;
 }
 
@@ -296,7 +415,7 @@ function rankDims(
 ): SceneDim[] {
   const blocked = new Set(block.filter(Boolean));
   const matched = preferText ? dims.filter(d => dimMatches(d, text)) : [];
-  const pool = matched.length ? matched : dims;
+  const pool = matched.length ? matched : dims.filter(d => !(preferText && d.requireHint));
   const open = pool.filter(d => !blocked.has(d.id));
   const use = open.length ? open : pool;
   return [...use].sort((a, b) => {
@@ -324,12 +443,13 @@ export function sceneQualityChecks(cat: Catalog, scene: ImageSceneRecord): strin
   const time = cat.times.find(d => d.id === scene.timeOfDay);
   const shot = cat.shots.find(d => d.id === scene.shot);
   const forbidden = `Fail if it shows this forbidden composition: ${cat.forbiddenLook}.`;
+  const base = cat.baseChecks || ['Fail if the scene is indoors, if people are sitting, or if they are lined up posing for the camera.'];
   if (!location || !time || !shot) return [
-    'Fail if the scene is indoors, if people are sitting, or if they are lined up posing for the camera.',
+    ...base,
     forbidden,
   ];
   return [
-    'Fail if the scene is indoors, if people are sitting, or if they are lined up posing for the camera.',
+    ...base,
     forbidden,
     `The required place is ${location.label}. The required light is ${time.label}. The required shot is ${shot.label}. Fail if the place, the light, or the shot is clearly a different one.`,
   ];
@@ -349,7 +469,7 @@ function renderGenerated(cat: Catalog, theme: SceneDim, audience: SceneDim, loca
     composition,
   };
   const prompt = [
-    'Photorealistic documentary photograph, square, of one moment in an outdoor Israeli riddle-navigation activity.',
+    cat.intro || 'Photorealistic documentary photograph, square, of one moment in an outdoor Israeli riddle-navigation activity.',
     `ACTIVITY: ${theme.prompt}`,
     `WHO: ${audience.prompt}`,
     `WHERE: ${location.prompt}`,
@@ -381,7 +501,7 @@ export function pickImagePlan(input: {
 
   const theme = rankDims(cat.themes, recent, 'theme', text, true, prev ? [prev.theme] : [])[0];
   const audience = rankDims(cat.audiences, recent, 'audience', text, true, prev ? [prev.audience] : [])[0];
-  const locOrder = rankDims(cat.locations, recent, 'location', text, false, prev ? [prev.location] : []);
+  const locOrder = rankDims(cat.locations, recent, 'location', text, !!cat.placeFromText, prev ? [prev.location] : []);
   const timeOrder = rankDims(cat.times, recent, 'timeOfDay', text, false, prev ? [prev.timeOfDay] : []);
   const shotOrder = rankDims(cat.shots, recent, 'shot', text, false, prev ? [prev.shot] : []);
 
