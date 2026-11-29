@@ -728,6 +728,33 @@ function AdsAccess() {
   );
 }
 
+// Google Ads API: save the developer token of the manager account once (never shown again).
+function GoogleAdsAccess() {
+  const [st, setSt] = useState(null);
+  const [tok, setTok] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () => api("/api/owner/ads-google-status").then(setSt).catch(e => setMsg(String(e.message || e)));
+  useEffect(() => { load(); }, []);
+  const save = async () => {
+    setBusy(true); setMsg("");
+    try { await post("/api/owner/ads-google-token", { token: tok.trim() }); setTok(""); setMsg("נשמר."); await load(); }
+    catch (e) { setMsg(String(e.message || e)); }
+    setBusy(false);
+  };
+  return (
+    <div className="o-boost" style={{ display: "block" }}>
+      <h3>גישה ל-Google Ads (API)</h3>
+      <p>{!st ? "טוען…" : st.developerToken ? `טוקן המפתח נשמר. חשבון מנהל ${st.managerId}, מקושר: ${(st.linked || []).join(", ")}.` : `עדיין לא נשמר טוקן מפתח. הדבק כאן את הטוקן מ-Google Ads (מרכז API בחשבון המנהל ${st.managerId}). הוא נשמר ואינו מוצג שוב.`}</p>
+      <input type="password" value={tok} onChange={e => setTok(e.target.value)} placeholder="Developer token" autoComplete="off" style={{ width: "100%", padding: 10, margin: "6px 0" }} />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="o-btn" disabled={busy || tok.trim().length < 18} onClick={save}>{busy ? "שומר…" : "שמור טוקן"}</button>
+      </div>
+      {msg && <p className="o-msg">{msg}</p>}
+    </div>
+  );
+}
+
 function Settings({ businesses, isAdmin }) {
   return (
     <>
@@ -746,6 +773,7 @@ function Settings({ businesses, isAdmin }) {
         ))}
       </div>
       {isAdmin && <AdsAccess />}
+      {isAdmin && <GoogleAdsAccess />}
       {isAdmin && (
         <div className="o-boost">
           <div className="o-idea-icon"><i className="ti ti-adjustments" aria-hidden="true" /></div>

@@ -4994,6 +4994,27 @@ app.post('/api/owner/ads-token', async (req: any, res) => {
     res.json({ ok: true, expires_at: dd.expires_at, scopes });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
+// Google Ads API developer token (manager account 824-183-6062). Saved once by the admin, never echoed back.
+app.get('/api/owner/ads-google-status', async (req: any, res) => {
+  if (!req.userId) return res.status(401).json({ error: 'sign in required' });
+  if (!(await isAdminUser(req.userId))) return res.status(403).json({ error: 'Admin only' });
+  try {
+    const sb = getSupabase();
+    res.json({ developerToken: !!(await getUserKey(sb, req.userId, 'GOOGLE_ADS_DEVELOPER_TOKEN')), managerId: '824-183-6062', linked: ['168-919-6445'] });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/owner/ads-google-token', async (req: any, res) => {
+  if (!req.userId) return res.status(401).json({ error: 'sign in required' });
+  if (!(await isAdminUser(req.userId))) return res.status(403).json({ error: 'Admin only' });
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  try {
+    const token = String(req.body?.token || '').trim();
+    if (!/^[A-Za-z0-9_-]{18,40}$/.test(token)) return res.status(400).json({ error: 'הטוקן לא נראה תקין (22 תווים, אותיות ומספרים)' });
+    await sb.from('user_api_keys').upsert({ user_id: req.userId, key_name: 'GOOGLE_ADS_DEVELOPER_TOKEN', key_value: token, updated_at: new Date().toISOString() }, { onConflict: 'user_id,key_name' });
+    res.json({ ok: true });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
 app.use('/api/meta-ads', adsAuth);
 // Every ad account the system user can reach: directly, owned by the business, or client accounts.
 app.get('/api/meta-ads/accounts', async (_req: any, res) => {
