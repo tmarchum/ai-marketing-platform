@@ -927,6 +927,18 @@ app.use('/api/owner', (req: any, res: any, next: any) => {
   next();
 });
 
+// Organic-SEO hub: what the daily run measured, did and still needs from the owner.
+// Read-only here; rows are written to seo_log by the daily run.
+app.get('/api/owner/seo', requireAdmin, async (_req: any, res) => {
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  const since = new Date(Date.now() - 90 * OWNER_DAY).toISOString().slice(0, 10);
+  const { data, error } = await sb.from('seo_log').select('day, business, kind, key, data')
+    .gte('day', since).order('day', { ascending: false }).order('id', { ascending: true }).limit(3000);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ rows: data || [] });
+});
+
 app.get('/api/owner/overview', async (req: any, res) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });

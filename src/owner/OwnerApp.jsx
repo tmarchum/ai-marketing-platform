@@ -8,6 +8,7 @@ import "./owner.css";
 
 const TABS = [
   { id: "home", label: "סקירה", icon: "layout-dashboard" },
+  { id: "seo", label: "קידום אורגני", icon: "seo", admin: true },
   { id: "growth", label: "צמיחה", icon: "trending-up" },
   { id: "queue", label: "לאישור", icon: "circle-check" },
   { id: "leads", label: "פניות", icon: "address-book" },
@@ -95,6 +96,7 @@ export default function OwnerApp({ session }) {
         {err && <div className="o-err">{err} <button onClick={load}>נסה שוב</button></div>}
         {!overview && !err && <div className="o-loading">טוען את השבוע שלך…</div>}
         {overview && tab === "home" && <Home overview={overview} onOpenPost={openPost} onGo={setTab} />}
+        {overview && tab === "seo" && isAdmin && <Seo />}
         {overview && tab === "growth" && <Growth />}
         {overview && tab === "queue" && <Queue posts={posts || []} businesses={overview.businesses} focus={focusPost} onChange={replacePost} reload={load} />}
         {overview && tab === "leads" && <Leads businesses={overview.businesses} />}
@@ -112,6 +114,102 @@ export default function OwnerApp({ session }) {
           </button>
         ))}
       </nav>
+    </div>
+  );
+}
+
+// ── קידום אורגני: המרכז של מטרת-העל ─────────────────────────────────────────
+const SEO_BIZ = [{ id: "cinema", name: "הקולנוע הנודד", site: "movingcinema.co.il" }, { id: "quiz", name: "חידוניווט", site: "chidonivut.co.il" }];
+const dm = d => d.split("-").reverse().slice(0, 2).map(Number).join(".");
+
+function Seo() {
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api("/api/owner/seo").then(d => setRows(d.rows || [])).catch(e => setErr(e.message)); }, []);
+  if (err) return <div className="o-err">{err}</div>;
+  if (!rows) return <div className="o-loading">טוען נתוני חיפוש…</div>;
+
+  // rows arrive newest day first: the first hit per key is the current state
+  const latest = (biz, kind) => {
+    const seen = new Map();
+    rows.forEach(r => { if (r.business === biz && r.kind === kind && !seen.has(r.key)) seen.set(r.key, r); });
+    return [...seen.values()];
+  };
+  const decisions = [...latest("cinema", "decision"), ...latest("quiz", "decision"), ...latest("both", "decision")].filter(r => !r.data.done);
+  const actions = rows.filter(r => r.kind === "action").slice(0, 20);
+  const updated = rows.find(r => r.kind === "metric")?.day;
+  const bizName = id => SEO_BIZ.find(b => b.id === id)?.name || "שני האתרים";
+
+  return (
+    <div className="o-seo">
+      <div className="o-hello">
+        <h1>קידום אורגני</h1>
+        <span>המטרה: מקום ראשון בחיפוש בכל שירות{updated ? ` · נמדד לאחרונה ${dm(updated)}` : ""}</span>
+      </div>
+
+      {decisions.length > 0 && (
+        <section className="o-card-seo">
+          <h2>מחכה לך</h2>
+          <ul>{decisions.map(r => <li key={r.business + r.key}><b>{bizName(r.business)}:</b> {r.data.text}</li>)}</ul>
+        </section>
+      )}
+
+      {SEO_BIZ.map(b => {
+        const metrics = rows.filter(r => r.business === b.id && r.kind === "metric" && r.key === "gsc28");
+        const [now, prev] = metrics;
+        const words = latest(b.id, "keyword").sort((x, y) => (y.data.impressions || 0) - (x.data.impressions || 0));
+        const ranks = latest(b.id, "rank");
+        const rivals = latest(b.id, "competitor");
+        const delta = f => (now && prev && now.data[f] !== prev.data[f] ? +(now.data[f] - prev.data[f]).toFixed(1) : null);
+        return (
+          <section className="o-card-seo" key={b.id}>
+            <h2>{b.name} <small>{b.site}</small></h2>
+            {now ? (
+              <div className="o-stats">
+                {[["clicks", "קליקים"], ["impressions", "חשיפות"], ["position", "מיקום ממוצע"]].map(([f, label]) => {
+                  const d = delta(f), good = f === "position" ? d < 0 : d > 0;
+                  return (
+                    <div key={f}>
+                      <strong>{now.data[f]}</strong><span>{label}</span>
+                      {d !== null && <em className={good ? "up" : "down"}>{d > 0 ? "+" : ""}{d} מאז {dm(prev.day)}</em>}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : <p>עדיין אין מדידה.</p>}
+            <p className="o-note">28 הימים האחרונים, מתוך Search Console.</p>
+
+            {ranks.length > 0 && <>
+              <h3>איפה אנחנו בגוגל</h3>
+              <ul>{ranks.map(r => <li key={r.key}><b>{r.key}</b> – {r.data.result} <small>({dm(r.day)})</small></li>)}</ul>
+            </>}
+
+            {words.length > 0 && <>
+              <h3>מילות חיפוש</h3>
+              <div className="o-scroll">
+                <table>
+                  <thead><tr><th>חיפוש</th><th>מיקום</th><th>חשיפות</th><th>קליקים</th></tr></thead>
+                  <tbody>{words.map(r => (
+                    <tr key={r.key}><td>{r.key}</td><td className={r.data.position <= 10 ? "up" : ""}>{r.data.position}</td><td>{r.data.impressions}</td><td>{r.data.clicks}</td></tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </>}
+
+            {rivals.length > 0 && <>
+              <h3>מתחרים</h3>
+              <ul>{rivals.map(r => <li key={r.key}><b>{r.key}</b> – {r.data.text}</li>)}</ul>
+            </>}
+          </section>
+        );
+      })}
+
+      {actions.length > 0 && (
+        <section className="o-card-seo">
+          <h2>מה נעשה</h2>
+          <ul>{actions.map(r => <li key={r.day + r.business + r.key}><small>{dm(r.day)} · {bizName(r.business)}</small> {r.data.text}</li>)}</ul>
+        </section>
+      )}
     </div>
   );
 }
