@@ -171,13 +171,13 @@ function Seo() {
                   return (
                     <div key={f}>
                       <strong>{now.data[f]}</strong><span>{label}</span>
-                      {d !== null && <em className={good ? "up" : "down"}>{d > 0 ? "+" : ""}{d} מאז {dm(prev.day)}</em>}
+                      {d !== null && <em className={good ? "up" : "down"}><bdi dir="ltr">{d > 0 ? "+" : ""}{d}</bdi> מאז {dm(prev.day)}</em>}
                     </div>
                   );
                 })}
               </div>
             ) : <p>עדיין אין מדידה.</p>}
-            <p className="o-note">28 הימים האחרונים, מתוך Search Console.</p>
+            <p className="o-seo-note">28 הימים האחרונים, מתוך Search Console.</p>
 
             {ranks.length > 0 && <>
               <h3>איפה אנחנו בגוגל</h3>
