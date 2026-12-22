@@ -5,6 +5,7 @@ import {
   holidaySpans, staleHolidayRefs, hebrewAnchorsBrief, hebrewCalendarBrief,
   CINEMA_KEYWORD_BANK, CORE_KEYWORDS, keywordBankFor, keywordBankBrief,
   textShingles, shingleSimilarity, POST_SIMILARITY_LIMIT,
+  israelToUTC, publishBlockReason, nextPublishSlot, demandCore,
 } from './planner-lib.js';
 
 const span = (from: string, name: string) =>
@@ -80,4 +81,37 @@ test('core keywords exist in the bank and are demanded in the brief', () => {
   const all = CINEMA_KEYWORD_BANK.flatMap(g => g.terms);
   for (const k of CORE_KEYWORDS) assert.ok(all.includes(k), `${k} missing from bank`);
   assert.match(keywordBankBrief(CINEMA_KEYWORD_BANK), /ביטויי ליבה/);
+});
+
+const at = (day: string, time = '12:00') => israelToUTC(day, time);
+
+test('Israel time converts correctly in winter and summer', () => {
+  assert.equal(at('2027-01-06').toISOString(), '2027-01-06T10:00:00.000Z');
+  assert.equal(at('2027-07-07').toISOString(), '2027-07-07T09:00:00.000Z');
+});
+
+test('no publishing on Shabbat, holidays, their eves after 14:00, or memorial days', () => {
+  assert.equal(publishBlockReason(at('2027-01-02')), 'שבת');
+  assert.equal(publishBlockReason(at('2027-01-01')), null);
+  assert.ok(publishBlockReason(at('2027-01-01', '15:00')));
+  assert.equal(publishBlockReason(at('2027-04-22')), 'פסח');        // 15 Nisan 5787
+  assert.equal(publishBlockReason(at('2027-10-11')), 'יום כיפור');  // 10 Tishri 5788
+  assert.ok(publishBlockReason(at('2027-05-11')));                  // Yom HaZikaron 5787
+  assert.equal(publishBlockReason(at('2026-12-27')), null);
+});
+
+test('next slot skips taken days and blocked days', () => {
+  const s = nextPublishSlot(at('2027-01-02'), [0, 3], ['12:00'], new Set(['2027-01-03']));
+  assert.equal(s!.toISOString(), at('2027-01-06').toISOString());
+  const sat = nextPublishSlot(at('2027-01-01', '13:00'), [6, 0], ['12:00'], new Set());
+  assert.equal(sat!.toISOString(), at('2027-01-03').toISOString());
+});
+
+test('core terms follow demand with at most two per service', () => {
+  const core = demandCore(CINEMA_KEYWORD_BANK, [
+    { key: 'מקרן להשכרה', impressions: 31 }, { key: 'השכרת מקרן', impressions: 24 },
+    { key: 'השכרת מקרן מחיר', impressions: 18 }, { key: 'מסך מתנפח', impressions: 8 },
+    { key: 'הקרנת סרט בחוץ', impressions: 7 }, { key: 'הנוקמים', impressions: 99 },
+  ]);
+  assert.deepEqual(core, ['מקרן להשכרה', 'השכרת מקרן', 'מסך מתנפח', 'הקרנת סרט בחוץ']);
 });

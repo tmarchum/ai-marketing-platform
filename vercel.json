@@ -82,7 +82,7 @@
     },
     {
       "path": "/api/cron/learning",
-      "schedule": "0 7 * * 0"
+      "schedule": "0 3 * * 0,4"
     }
   ],
   "framework": "vite",

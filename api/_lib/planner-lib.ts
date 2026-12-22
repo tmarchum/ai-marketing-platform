@@ -246,17 +246,33 @@ export const CINEMA_KEYWORD_BANK: KeywordGroup[] = [
     terms: ['סרטים לגיל השלישי', 'הקרנה למועדון קשישים', 'סרטים לגיל הזהב'] },
   { service: 'השכרת ציוד הקרנה (מסלול נפרד, מחיר נפרד, בלי צוות)', landing: '/EquipmentRental',
     note: 'מסלול ההשכרה בלבד. אסור לערבב במחיר או בניסוח עם השירות המלא.',
-    terms: ['השכרת מקרן ומסך', 'השכרת מסך למקרן', 'השכרת ציוד הקרנה', 'מקרן להשכרה', 'השכרת מסך גדול'] },
+    terms: ['השכרת מקרן', 'מקרן להשכרה', 'השכרת מקרן מחיר', 'השכרת מקרן ומסך', 'השכרת מסך למקרן', 'השכרת ציוד הקרנה', 'מקרן נייד להשכרה', 'השכרת מסך גדול'] },
+];
+
+// Search Console queries for chidonivut.co.il that match what the business sells.
+export const QUIZ_KEYWORD_BANK: KeywordGroup[] = [
+  { service: 'ניווט וחידות למשפחות ולקהילה', landing: '',
+    terms: ['ניווט משפחתי', 'ניווט משפחות', 'משחק ניווט', 'ניווט אתגרי', 'ניווט ספורטיבי'] },
+  { service: 'פעילות בסגנון המירוץ למיליון', landing: '',
+    note: 'שם של תוכנית טלוויזיה: לכתוב רק "בסגנון המירוץ למיליון", לא כשם הפעילות שלנו.',
+    terms: ['המירוץ למיליון', 'המירוץ למיליון למשפחות', 'המירוץ למיליון לעובדים'] },
+  { service: 'גיבוש לעובדים ולצוותים', landing: '',
+    terms: ['חידון לחברה בניווט', 'משחקים לגיבוש צוות', 'גיבוש צוות עובדים', 'רעיונות לגיבוש צוות', 'פעילות לעובדים'] },
+  { service: 'בתי ספר, ועדי הורים וסוף שנה', landing: '/LandingParents',
+    terms: ['הפעלות לסוף שנה', 'מסיבת סוף שנה', 'רעיונות למסיבת סוף שנה', 'פעילויות לסוף שנה בבית ספר', 'פעילות גיבוש לבתי ספר'] },
+  { service: 'תנועות נוער וקייטנות', landing: '/LandingYouth',
+    terms: ['הפעלות בקייטנות', 'פעילות לקייטנה', 'פעילות לתנועות נוער'] },
 ];
 
 // Highest-demand terms (Search Console + live results): each must appear in at least
 // one post per month, whatever else the plan covers.
-export const CORE_KEYWORDS = ['הקרנת סרטים בחוץ', 'קולנוע בחוץ', 'מסך מתנפח', 'מסך מתנפח להקרנה'];
+export const CORE_KEYWORDS = ['הקרנת סרט בחוץ', 'הקרנת סרטים בחוץ', 'מסך מתנפח', 'השכרת מקרן'];
 
 // Cinema gets the researched bank. Other businesses reuse the keywords from
 // their own cached SEO report when one exists; otherwise no bank is forced.
 export function keywordBankFor(biz: any): KeywordGroup[] {
   if (/קולנוע/.test(biz?.name || '')) return CINEMA_KEYWORD_BANK;
+  if (/חידונ/.test(biz?.name || '')) return QUIZ_KEYWORD_BANK;
   const k = biz?.scan_result?.seo_report?.keywords;
   const terms = [...(k?.primary || []), ...(k?.long_tail || []), ...(k?.missing || [])]
     .filter((t: any) => typeof t === 'string' && t.trim().length >= 3);
@@ -321,3 +337,93 @@ export function shingleSimilarity(a: Set<string>, b: Set<string>): number {
 }
 export const POST_SIMILARITY_LIMIT = 0.3;
 
+
+// Core terms straight from measured demand: bank terms with the most Search
+// Console impressions, at most two per service so one service can't take over.
+export function demandCore(bank: KeywordGroup[], rows: { key: string; impressions: number }[], perService = 2, total = 6): string[] {
+  const best = new Map<string, number>();
+  for (const r of rows) best.set(r.key, Math.max(best.get(r.key) || 0, Number(r.impressions) || 0));
+  return bank.flatMap(g => g.terms
+    .filter(t => (best.get(t) || 0) > 0)
+    .sort((a, b) => best.get(b)! - best.get(a)!)
+    .slice(0, perService))
+    .sort((a, b) => best.get(b)! - best.get(a)!)
+    .slice(0, total);
+}
+
+// ══════════════════════════════════════════════════════════════
+// PUBLISH CALENDAR RULES
+// One place decides whether a day is fit for publishing. The planner uses it to
+// pick slots and the publish cron checks it again, so a date set by hand or by a
+// script can't put a post on Shabbat, on a holiday, or next to another post.
+// ══════════════════════════════════════════════════════════════
+const IL_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+export function israelParts(d: Date): { day: string; hour: number; minute: number } {
+  const g = Object.fromEntries(IL_FMT.formatToParts(d).map(x => [x.type, x.value]));
+  return { day: `${g.year}-${g.month}-${g.day}`, hour: Number(g.hour), minute: Number(g.minute) };
+}
+
+export function israelToUTC(day: string, time: string): Date {
+  const [h, m] = time.split(':').map(Number);
+  const wall = Date.parse(`${day}T00:00:00Z`) + (h * 60 + (m || 0)) * 60_000;
+  for (const off of [2, 3]) {
+    const d = new Date(wall - off * 3_600_000);
+    const p = israelParts(d);
+    if (p.day === day && p.hour === h) return d;
+  }
+  return new Date(wall - 2 * 3_600_000);
+}
+
+const shiftDay = (iso: string, n: number) => isoDay(new Date(atNoonUTC(iso).getTime() + n * DAY_MS));
+
+// Shabbat and the holidays on which work is forbidden.
+function restDay(iso: string): string | null {
+  const d = atNoonUTC(iso);
+  if (d.getUTCDay() === 6) return 'שבת';
+  const { day, month } = hebrewParts(d);
+  const rest = (month === 'Tishri' && [1, 2, 10, 15, 22].includes(day))
+    || (month === 'Nisan' && [15, 21].includes(day)) || (month === 'Sivan' && day === 6);
+  return rest ? holidayOn(d) : null;
+}
+
+// Memorial days, on the date they are really observed after weekend shifts.
+function memorialDay(iso: string): string | null {
+  const is = (n: number, mon: string, day: number) => {
+    const p = hebrewParts(atNoonUTC(shiftDay(iso, n)));
+    return p.month === mon && p.day === day;
+  };
+  const dow = atNoonUTC(iso).getUTCDay();
+  // 27 Nisan: Friday moves back to Thursday, Sunday moves on to Monday.
+  if ((is(0, 'Nisan', 27) && dow !== 5 && dow !== 0) || (is(1, 'Nisan', 27) && dow === 4) || (is(-1, 'Nisan', 27) && dow === 1)) return 'יום הזיכרון לשואה ולגבורה';
+  // 4 Iyar: Thursday/Friday move back to Wednesday, Sunday moves on to Monday.
+  if ((is(0, 'Iyar', 4) && ![4, 5, 0].includes(dow)) || (dow === 3 && (is(1, 'Iyar', 4) || is(2, 'Iyar', 4))) || (dow === 1 && is(-1, 'Iyar', 4))) return 'יום הזיכרון';
+  if ((is(0, 'Av', 9) && dow !== 6) || (is(-1, 'Av', 9) && dow === 0)) return 'תשעה באב';
+  return null;
+}
+
+// Why nothing should be published at this moment, or null when it's fine.
+export function publishBlockReason(at: Date): string | null {
+  const { day, hour } = israelParts(at);
+  const today = restDay(day) || memorialDay(day);
+  if (today) return today;
+  const tomorrow = restDay(shiftDay(day, 1));
+  return tomorrow && hour >= 14 ? `ערב ${tomorrow}` : null;
+}
+
+// First allowed slot of the business after `from` on a day that has no post yet.
+export function nextPublishSlot(from: Date, days: number[], times: string[], takenDays: Set<string>): Date | null {
+  const start = israelParts(from).day;
+  for (let i = 0; i < 120; i++) {
+    const day = shiftDay(start, i);
+    if (takenDays.has(day) || !days.includes(atNoonUTC(day).getUTCDay())) continue;
+    for (const t of times) {
+      const slot = israelToUTC(day, t);
+      if (slot > from && !publishBlockReason(slot)) return slot;
+    }
+  }
+  return null;
+}

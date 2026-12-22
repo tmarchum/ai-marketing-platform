@@ -33,6 +33,10 @@ import {
   textShingles,
   shingleSimilarity,
   POST_SIMILARITY_LIMIT,
+  demandCore,
+  israelParts,
+  publishBlockReason,
+  nextPublishSlot,
 } from './_lib/planner-lib.js';
 import type { HolidaySpan, KeywordGroup } from './_lib/planner-lib.js';
 import {
@@ -1033,6 +1037,8 @@ app.post('/api/owner/posts/:id', async (req: any, res) => {
       const t = Date.parse(scheduledAt);
       if (!t || t < Date.now()) return res.status(400).json({ error: 'scheduledAt must be in the future' });
       upd.scheduled_at = new Date(t).toISOString();
+      // A date the owner picked may share a day with another post.
+      upd.performance = { ...pf, owner_date: true };
     } else return res.status(400).json({ error: 'unknown action' });
 
     const { data, error } = await sb.from('content_posts').update(upd).eq('id', post.id).select('*').single();
@@ -2256,7 +2262,25 @@ async function loadKeywordBank(sb: any, biz: any): Promise<{ bank: KeywordGroup[
       if (bank.length) return { bank, core: (data.data.core || []).filter((t: any) => typeof t === 'string').slice(0, 8) };
     } catch { /* fall back to the built-in bank */ }
   }
-  return { bank: keywordBankFor(biz) };
+  // No stored bank: take the core terms from the Search Console rows the daily
+  // run writes, so the plan follows current demand without another job.
+  const bank = keywordBankFor(biz);
+  if (slug) {
+    try {
+      const since = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+      const { data } = await sb.from('seo_log').select('key, data').eq('kind', 'keyword')
+        .eq('business', slug).gte('day', since).limit(1000);
+      const core = demandCore(bank, (data || []).map((r: any) => ({ key: r.key, impressions: Number(r.data?.impressions) || 0 })));
+      if (core.length) return { bank, core };
+    } catch { /* built-in core terms */ }
+  }
+  return { bank };
+}
+
+// What the weekly analysis of this business's own posts concluded.
+function learningsBrief(biz: any): string {
+  const t = String(biz?.business_profile?.learnings || '').trim();
+  return t ? `\n\n🧠 מסקנות מניתוח הפוסטים הקודמים של העסק (הכוונה לסגנון ולנושאים; אינן מקור לעובדות, מחירים או המלצות):\n${t.slice(0, 2500)}` : '';
 }
 
 // Posts that got the most reactions, so the planner leans towards what worked.
@@ -2324,7 +2348,7 @@ app.post('/api/calendars/generate', async (req: any, res) => {
       windowTo,
     ) + hebrewAnchorsBrief(windowFrom > todayISO ? windowFrom : todayISO, windowTo);
     const { bank: keywordBank, core: keywordCore } = await loadKeywordBank(sb, biz);
-    const keywordBrief = keywordBankBrief(keywordBank, keywordCore) + await topPostsBrief(sb, biz.name);
+    const keywordBrief = keywordBankBrief(keywordBank, keywordCore) + await topPostsBrief(sb, biz.name) + learningsBrief(biz);
 
     // Build prompt
     const viContext = biz.visual_identity ? `\nזהות ויזואלית: ${biz.visual_identity.slice(0, 500)}` : '';
@@ -2559,20 +2583,13 @@ app.post('/api/calendars/approve', async (req: any, res) => {
     // Get already-taken slots (existing scheduled posts for this biz)
     const { data: existingScheduled } = await sb
       .from('content_posts')
-      .select('scheduled_at')
+      .select('scheduled_at, performance')
       .eq('business_name', biz.name)
       .not('scheduled_at', 'is', null)
       .is('published_at', null);
-    const takenSlots = new Set((existingScheduled || []).map((p: any) => new Date(p.scheduled_at).toISOString()));
-
-    // Israel is UTC+2 (IST winter) / UTC+3 (IDT summer — last Fri of Mar to last Sun of Oct).
-    // Vercel servers run in UTC, so business schedule times (entered as Israel-local) must
-    // be converted to UTC for storage. Approximate: DST from Mar 27 to Oct 27.
-    function israelOffsetHoursForDate(d: Date): number {
-      const m = d.getUTCMonth() + 1, day = d.getUTCDate();
-      const inDst = (m > 3 && m < 10) || (m === 3 && day >= 27) || (m === 10 && day < 27);
-      return inDst ? 3 : 2;
-    }
+    const takenDays = new Set<string>((existingScheduled || [])
+      .filter((p: any) => !p.performance?.skipped)
+      .map((p: any) => israelParts(new Date(p.scheduled_at)).day));
 
     // Variety guard inputs: what this business already posted, plus what this
     // batch has produced so far.
@@ -2590,29 +2607,11 @@ app.post('/api/calendars/approve', async (req: any, res) => {
     for (const cp of calendarPosts) {
       let scheduledAt = cp.date;
       if (useBizSlots) {
-        // Snap to next business slot ≥ desired date, interpreting slot times as Israel-local
-        const desired = new Date(cp.date);
-        for (let d = 0; d < 60; d++) {
-          const day = new Date(desired); day.setUTCDate(day.getUTCDate() + d);
-          // Business "day of week" is Israel-local (Sun=0...Sat=6).
-          // Get IL-local day by shifting UTC date by the IL offset and reading getUTCDay.
-          const offH = israelOffsetHoursForDate(day);
-          const ilDay = new Date(day.getTime() + offH * 3600_000);
-          if (!slotDays.includes(ilDay.getUTCDay())) continue;
-          for (const t of slotTimes) {
-            const [h, m] = t.split(':').map(Number);
-            // Build UTC timestamp for "h:m Israel time" on ilDay
-            const slot = new Date(Date.UTC(
-              ilDay.getUTCFullYear(), ilDay.getUTCMonth(), ilDay.getUTCDate(),
-              h - offH, m, 0, 0
-            ));
-            if (slot < new Date()) continue;
-            if (takenSlots.has(slot.toISOString())) continue;
-            scheduledAt = slot.toISOString();
-            takenSlots.add(scheduledAt);
-            d = 999; break;
-          }
-        }
+        // Next free slot of the business on or after the desired date: one post a
+        // day, never on Shabbat, a holiday or a memorial day.
+        const wanted = Date.parse(cp.date) || Date.now();
+        const slot = nextPublishSlot(new Date(Math.max(Date.now(), wanted)), slotDays, slotTimes, takenDays);
+        if (slot) { scheduledAt = slot.toISOString(); takenDays.add(israelParts(slot).day); }
       }
 
       // Expand calendar brief into FULL post — ORIGINAL simple prompt (restored from 396ae8c).
@@ -4486,6 +4485,22 @@ app.get('/api/cron/publish', async (req: any, res) => {
     const { data: businesses } = await sb.from('businesses').select('*');
     const bizByName = Object.fromEntries((businesses || []).map((b: any) => [b.name, b]));
 
+    // Days each business already has a post on: published recently or still queued.
+    const dueIds = new Set(due.map((p: any) => p.id));
+    const today = israelParts(new Date()).day;
+    const { data: around } = await sb.from('content_posts')
+      .select('id, business_name, scheduled_at, published_at, performance')
+      .or(`published_at.gte.${new Date(Date.now() - 2 * 86400000).toISOString()},and(published_at.is.null,scheduled_at.gt.${now})`)
+      .limit(500);
+    const takenByBiz: Record<string, Set<string>> = {};
+    const takenFor = (name: string) => (takenByBiz[name] ||= new Set<string>());
+    for (const p of around || []) {
+      if (dueIds.has(p.id) || (!p.published_at && p.performance?.skipped)) continue;
+      takenFor(p.business_name).add(israelParts(new Date(p.published_at || p.scheduled_at)).day);
+    }
+    // Approved posts keep the day when two compete for it.
+    due.sort((x: any, y: any) => Number(y.status === 'approved') - Number(x.status === 'approved'));
+
     const results: any[] = [];
     const started = Date.now();
     for (const post of due) {
@@ -4510,6 +4525,27 @@ app.get('/api/cron/publish', async (req: any, res) => {
         const fbTokens = biz?.social?.facebook?.tokens;
         if (!fbTokens?.META_PAGE_ID || !fbTokens?.META_ACCESS_TOKEN) {
           r.error = 'no FB tokens';
+          results.push(r);
+          continue;
+        }
+
+        // Shabbat, holidays, memorial days and a second post on the same day:
+        // move to the next free slot instead of publishing.
+        const taken = takenFor(post.business_name);
+        const hold = publishBlockReason(new Date())
+          || (taken.has(today) && !perf.owner_date ? 'כבר פורסם היום פוסט לעסק' : null);
+        if (hold) {
+          const sch = biz.schedule || {};
+          const slot = nextPublishSlot(new Date(),
+            sch.days?.length ? sch.days : [0, 3], sch.times?.length ? sch.times : ['12:00'], taken);
+          if (slot) {
+            await sb.from('content_posts').update({
+              scheduled_at: slot.toISOString(),
+              performance: { ...perf, moved: { from: post.scheduled_at, reason: hold, at: now } },
+            }).eq('id', post.id).in('status', ['draft', 'approved']).is('published_at', null);
+            taken.add(israelParts(slot).day);
+          }
+          r.moved = hold;
           results.push(r);
           continue;
         }
@@ -4573,6 +4609,7 @@ app.get('/api/cron/publish', async (req: any, res) => {
         }).eq('id', post.id);
         r.ok = true;
         r.fb_post_id = fbPostId;
+        taken.add(today);
 
         const igTokens = biz?.social?.instagram?.tokens;
         if (igTokens?.META_IG_ACCOUNT_ID && mediaUrl) {
@@ -4808,13 +4845,15 @@ app.get('/api/cron/monthly-calendar', async (req: any, res) => {
     let target: any = null;
     const counts: Record<string, number> = {};
     for (const b of businesses) {
-      const { count } = await sb
+      const { data: planned } = await sb
         .from('content_posts')
-        .select('id', { count: 'exact', head: true })
+        .select('id, performance')
         .eq('business_name', b.name)
         .is('published_at', null)
         .gte('scheduled_at', monthStart)
         .lt('scheduled_at', monthEnd);
+      // A skipped post will never go out, so it doesn't fill the month.
+      const count = (planned || []).filter((p: any) => !p.performance?.skipped).length;
       counts[b.name] = count ?? 0;
       // Two posts a week per business (~9 a month): fewer posts, each good
       // enough to be worth paying to promote. Top up only the shortfall.
