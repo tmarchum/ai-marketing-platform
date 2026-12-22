@@ -200,6 +200,7 @@ const INTERNAL_KEY = createHash('sha256').update('internal:' + (process.env.SUPA
 const internalHeaders = { 'Content-Type': 'application/json', 'x-internal-key': INTERNAL_KEY };
 function isPublicApi(method: string, p: string): boolean {
   if (p.startsWith('/api/cron') || p.startsWith('/api/owner') || p.startsWith('/api/meta-ads')) return true; // own gates (meta-ads: x-ads-key)
+  if (method === 'POST' && p === '/api/t') return true; // anonymous site counter
   if (method === 'GET' && (p === '/api/health' || p.startsWith('/api/landing/'))) return true;
   if (method === 'POST' && p === '/api/leads') return true; // public lead form
   if (method === 'POST' && p === '/api/inquiry') return true; // landing-page "get information" form
@@ -4461,6 +4462,15 @@ function escapeHtml(v: any): string {
   return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as any)[c]);
 }
 
+// "movingcinema.co.il/Events" -> "movingcinema.co.il/Events?p=1a2b3c4d", so the
+// site can tell which post a visitor came from.
+function tagSiteLinks(text: string, postId: string): string {
+  const id = String(postId || '').slice(0, 8);
+  if (!/^[0-9a-f]{8}$/i.test(id)) return text;
+  return text.replace(/\b((?:movingcinema|chidonivut)\.co\.il)(\/[A-Za-z0-9\-_/]*)?(?![A-Za-z0-9\-_/?])/g,
+    (_m, host, path) => `${host}${path || '/'}?p=${id}`);
+}
+
 app.get('/api/cron/publish', async (req: any, res) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });
@@ -4563,7 +4573,7 @@ app.get('/api/cron/publish', async (req: any, res) => {
         const pageId = fbTokens.META_PAGE_ID;
         const accessToken = fbTokens.META_ACCESS_TOKEN;
         const fbTags = (post.hashtags || []).map((h: string) => h.startsWith('#') ? h : `#${h}`).join(' ');
-        const message = (post.content || '') + (fbTags ? '\n\n' + fbTags : '');
+        const message = tagSiteLinks(post.content || '', post.id) + (fbTags ? '\n\n' + fbTags : '');
         const mediaUrl = post.video_url || post.image_url;
         const isVideo = !!post.video_url;
 
@@ -6873,6 +6883,30 @@ app.get('/api/landing/:slug', async (req, res) => {
   const biz = (all || []).find((b: any) => b.landing_page?.slug === slug);
   if (!biz || !biz.landing_page?.enabled) return res.status(404).json({ error: 'Landing page not found' });
   res.json({ id: biz.id, name: biz.name, icon: biz.icon || '🏢', color: biz.color || '#6C5CE7', description: biz.description || '', landing: biz.landing_page });
+});
+
+// Public: anonymous counter for our own sites. One visit per browser session, plus
+// contact clicks, each with where the visitor came from. No names, no IP, no cookies.
+const SITE_BY_HOST: Record<string, string> = { 'movingcinema.co.il': 'cinema', 'chidonivut.co.il': 'quiz' };
+app.post('/api/t', express.text({ type: '*/*', limit: '2kb' }), async (req: any, res) => {
+  // The row is written before answering: Vercel may freeze the function afterwards.
+  try {
+    const host = new URL(String(req.headers.origin || '')).hostname.replace(/^www\./, '');
+    const business = SITE_BY_HOST[host];
+    const sb = getSupabase();
+    if (!business || !sb) return res.status(204).end();
+    if (/bot|crawl|spider|headless|lighthouse|preview/i.test(String(req.headers['user-agent'] || ''))) return res.status(204).end();
+    const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    const event = ['visit', 'whatsapp', 'phone', 'email'].includes(b.e) ? b.e : null;
+    if (!event) return res.status(204).end();
+    await sb.from('site_events').insert({
+      business, event,
+      source: String(b.s || 'direct').toLowerCase().replace(/[^a-z0-9.\-]/g, '').slice(0, 40) || 'direct',
+      page: String(b.u || '/').replace(/[^\w\-/%.]/g, '').slice(0, 120),
+      post: /^[0-9a-f]{8}$/i.test(String(b.p || '')) ? String(b.p).toLowerCase() : null,
+    });
+  } catch { /* a lost count is fine */ }
+  if (!res.headersSent) res.status(204).end();
 });
 
 // Public: capture a lead (+ fire owner notification email)
