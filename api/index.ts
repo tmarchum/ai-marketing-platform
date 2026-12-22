@@ -3764,6 +3764,95 @@ async function sendEmail(to: string, subject: string, html: string): Promise<{ o
   return { ok: false, error: 'No email provider configured (need GMAIL_USER+GMAIL_APP_PASSWORD or RESEND_API_KEY)' };
 }
 
+// ── Weekly learning loop ──────────────────────────────────────
+// Replaces server/src/jobs/learningLoop.ts, which lived in the Render
+// service and never ran. Reads what each business actually published and
+// how it really performed (numbers from post_metrics, not the mostly
+// empty `performance` field the old job read), asks Claude what works,
+// and stores the answer on the business for the next generation to use.
+app.get('/api/cron/learning', async (req: any, res) => {
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  try {
+    const apiKey = await getUserKey(sb, req.userId, 'ANTHROPIC_API_KEY');
+    if (!apiKey) return res.status(503).json({ error: 'ANTHROPIC_API_KEY not set' });
+
+    const { data: businesses } = await sb.from('businesses').select('id, name, business_profile');
+    const out: any[] = [];
+
+    for (const biz of businesses || []) {
+      const { data: posts } = await sb
+        .from('content_posts')
+        .select('id, content, fb_post_id, published_at')
+        .eq('business_id', biz.id)
+        .eq('status', 'published')
+        .not('published_at', 'is', null)
+        .order('published_at', { ascending: false })
+        .limit(20);
+      if (!posts || posts.length < 3) {
+        out.push({ business: biz.name, skipped: 'fewer than 3 published posts' });
+        continue;
+      }
+
+      const fbIds = posts.map((p: any) => p.fb_post_id).filter(Boolean);
+      const { data: metrics } = fbIds.length
+        ? await sb.from('post_metrics').select('post_id, date, likes, comments, shares, reach')
+            .in('post_id', fbIds).order('date', { ascending: false })
+        : { data: [] as any[] };
+      const latest = new Map<string, any>();
+      for (const m of metrics || []) if (!latest.has(m.post_id)) latest.set(m.post_id, m);
+
+      const rows = posts.map((p: any) => {
+        const m = latest.get(p.fb_post_id) || {};
+        return {
+          date: String(p.published_at || '').slice(0, 10),
+          text: String(p.content || '').slice(0, 400),
+          likes: m.likes ?? 0,
+          comments: m.comments ?? 0,
+          shares: m.shares ?? 0,
+          reach: m.reach ?? 0,
+        };
+      });
+      const measured = rows.filter((r: any) => r.reach || r.likes || r.comments || r.shares).length;
+
+      const prompt = `אתה מנתח ביצועי תוכן עבור העסק "${biz.name}".
+מטרת העל: חיזוק המותג והגדלת פניות אמיתיות, לא חשיפה לשמה.
+
+להלן הפוסטים האחרונים שפורסמו, עם המספרים שנמדדו בפועל:
+${JSON.stringify(rows, null, 1)}
+
+החזר בעברית, קצר ומעשי, בלי מבוא:
+1. שלושה דפוסים שחוזרים בפוסטים עם הביצועים הגבוהים (פתיח, אורך, סוג קריאה לפעולה, נושא).
+2. שלושה דברים שלא עבדו ושכדאי להפסיק.
+3. שתי המלצות קונקרטיות לפוסטים הבאים, שמשרתות את מטרת העל.
+אם המספרים דלים מכדי להסיק מהם מסקנה, אמור זאת במפורש במקום להמציא.`;
+
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 1200, messages: [{ role: 'user', content: prompt }] }),
+      });
+      const d: any = await r.json();
+      if (d.error) { out.push({ business: biz.name, error: d.error.message }); continue; }
+      const learnings = String(d.content?.[0]?.text || '').trim();
+      if (!learnings) { out.push({ business: biz.name, error: 'empty answer from Claude' }); continue; }
+
+      await sb.from('businesses').update({
+        business_profile: {
+          ...(biz.business_profile || {}),
+          learnings,
+          learnings_updated_at: new Date().toISOString(),
+          learnings_sample: { posts: rows.length, with_metrics: measured },
+        },
+      }).eq('id', biz.id);
+      out.push({ business: biz.name, posts: rows.length, with_metrics: measured, chars: learnings.length });
+    }
+    res.json({ ok: true, businesses: out });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/cron/weekly-report', async (req: any, res) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });
