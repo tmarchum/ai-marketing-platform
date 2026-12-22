@@ -4926,7 +4926,7 @@ app.get('/api/cron/media-fill', async (req: any, res) => {
       .in('status', ['draft', 'approved'])
       .not('scheduled_at', 'is', null)
       .order('scheduled_at', { ascending: true })
-      .limit(12);
+      .limit(40);
     // Skipped and blocked posts never publish, so don't spend generation on them.
     // Three per run: each generate-media can now judge and retry, and the cron
     // has 300 seconds.
@@ -4963,7 +4963,11 @@ app.get('/api/cron/media-fill', async (req: any, res) => {
       ).eq('id', p.id).is('published_at', null);
     }
 
-    const posts = [...missing, ...failed].slice(0, failed.length ? 2 : 3);
+    // Earliest publish date first: with missing images always ahead of rejected
+    // ones, a post due this week could wait behind posts due next month.
+    const posts = [...missing, ...failed]
+      .sort((a: any, b: any) => String(a.scheduled_at).localeCompare(String(b.scheduled_at)))
+      .slice(0, failed.length ? 2 : 3);
     if (!posts.length) return res.json({ message: 'no posts need media' });
 
     const results: any[] = [];
