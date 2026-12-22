@@ -26,6 +26,7 @@ import {
   staleHolidayRefs,
   CINEMA_KEYWORD_BANK,
   keywordBankFor,
+  parseKeywordGroups,
   CORE_KEYWORDS,
   keywordBankBrief,
   hebrewAnchorsBrief,
@@ -907,7 +908,7 @@ function attentionFor(p: any): { level: 'high' | 'mid'; text: string } | null {
   if (o.publishedAt || o.skipped) return null;
   if (o.blocked) return { level: 'high', text: 'הפרסום נכשל 3 פעמים ונעצר' };
   if (!o.image && !o.video) return { level: 'high', text: 'אין תמונה' };
-  if (o.qc && !o.qc.pass && !o.approved) return { level: 'high', text: 'תמונה נכשלה בבדיקה — מחכה לך' };
+  if (o.qc && !o.qc.pass && !o.approved) return { level: 'mid', text: 'התמונה מוחלפת אוטומטית, אין צורך בפעולה' };
   return null;
 }
 
@@ -2045,6 +2046,56 @@ app.get('/api/fb-metrics/:pageId', async (req, res) => {
 // CRON — Daily metrics collection (called by Vercel Cron)
 // ══════════════════════════════════════════════════════════════
 
+// How many people actually saw each recent post, Facebook and Instagram.
+// Needs insights permissions on the tokens; what Meta refuses is reported as is.
+async function collectReach(sb: any, businesses: any[], today: string) {
+  const since = new Date(Date.now() - 30 * 86400000).toISOString();
+  const out: Record<string, any> = {};
+  await Promise.all(businesses.map(async (biz: any) => {
+    const token = biz.social?.facebook?.tokens?.META_ACCESS_TOKEN;
+    const r: any = { facebook: 0, instagram: 0, fb_posts: 0, ig_posts: 0, ig_likes: 0, errors: [] as string[] };
+    out[biz.name] = r;
+    if (!token) { r.errors.push('no token'); return; }
+    const { data: posts } = await sb.from('content_posts').select('fb_post_id, content, performance')
+      .eq('business_name', biz.name).gte('published_at', since).order('published_at', { ascending: false }).limit(12);
+    const get = async (path: string) => {
+      const res = await fetch(`https://graph.facebook.com/v25.0/${path}${path.includes('?') ? '&' : '?'}access_token=${token}`, { signal: AbortSignal.timeout(12_000) });
+      return await res.json() as any;
+    };
+    const note = (m: string) => { if (!r.errors.includes(m) && r.errors.length < 4) r.errors.push(m); };
+    for (const p of posts || []) {
+      try {
+        if (p.fb_post_id) {
+          let d = await get(`${p.fb_post_id}/insights?metric=post_total_media_view_unique`);
+          if (d.error) d = await get(`${p.fb_post_id}/insights?metric=post_impressions_unique`);
+          const v = d.data?.[0]?.values?.[0]?.value;
+          if (d.error) note(`facebook: ${d.error.message}`);
+          else if (typeof v === 'number') {
+            r.facebook += v; r.fb_posts++;
+            await sb.from('post_metrics').update({ reach: v }).eq('post_id', p.fb_post_id).eq('date', today);
+          }
+        }
+        const ig = p.performance?.ig_post_id;
+        if (ig) {
+          const m = await get(`${ig}?fields=like_count,comments_count,permalink`);
+          const d = await get(`${ig}/insights?metric=reach`);
+          if (m.error) note(`instagram: ${m.error.message}`);
+          if (d.error) note(`instagram insights: ${d.error.message}`);
+          const v = d.data?.[0]?.values?.[0]?.value;
+          if (!m.error) {
+            r.ig_posts++; r.ig_likes += m.like_count || 0;
+            if (typeof v === 'number') r.instagram += v;
+            await sb.from('post_metrics').upsert({ post_id: String(ig), business_name: biz.name, date: today, likes: m.like_count ?? null,
+              comments: m.comments_count ?? null, reach: typeof v === 'number' ? v : null, permalink_url: m.permalink || null,
+              message: (p.content || '').slice(0, 200), source: 'instagram' }, { onConflict: 'post_id,date' });
+          }
+        }
+      } catch (e: any) { note(e.message); }
+    }
+  }));
+  return out;
+}
+
 app.get('/api/cron/metrics', async (req: any, res) => {
   // Optional auth: Vercel cron sends Authorization header
   const sb = getSupabase();
@@ -2098,7 +2149,11 @@ app.get('/api/cron/metrics', async (req: any, res) => {
       } catch (e: any) { errors.push(`${biz.name}: ${e.message}`); }
     }
 
-    res.json({ message: `Metrics collected for ${today}`, saved, errors: errors.length ? errors : undefined });
+    const reach = await collectReach(sb, businesses, today).catch((e: any) => ({ error: e?.message || 'failed' }));
+    await sb.from('seo_log').upsert({ day: today, business: 'both', kind: 'note', key: 'post-reach', data: reach, updated_at: new Date().toISOString() },
+      { onConflict: 'day,business,kind,key' }).then(() => {}, () => {});
+
+    res.json({ message: `Metrics collected for ${today}`, saved, reach, errors: errors.length ? errors : undefined });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -2188,6 +2243,36 @@ async function fetchIsraelTrends(): Promise<string[]> {
   } catch { return []; }
 }
 
+// The weekly organic run writes what people really search for to seo_log
+// (kind=note, key=keyword-bank, data={groups, core}). The planner uses the newest
+// one, so posts follow the same demand data as the sites.
+async function loadKeywordBank(sb: any, biz: any): Promise<{ bank: KeywordGroup[]; core?: string[] }> {
+  const slug = /קולנוע/.test(biz?.name || '') ? 'cinema' : /חידונ/.test(biz?.name || '') ? 'quiz' : '';
+  if (slug) {
+    try {
+      const { data } = await sb.from('seo_log').select('data').eq('kind', 'note').eq('key', 'keyword-bank')
+        .eq('business', slug).order('day', { ascending: false }).limit(1).maybeSingle();
+      const bank = parseKeywordGroups(data?.data?.groups);
+      if (bank.length) return { bank, core: (data.data.core || []).filter((t: any) => typeof t === 'string').slice(0, 8) };
+    } catch { /* fall back to the built-in bank */ }
+  }
+  return { bank: keywordBankFor(biz) };
+}
+
+// Posts that got the most reactions, so the planner leans towards what worked.
+async function topPostsBrief(sb: any, bizName: string): Promise<string> {
+  try {
+    const since = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+    const { data } = await sb.from('post_metrics').select('post_id, message, likes, comments, shares')
+      .eq('business_name', bizName).gte('date', since).gt('likes', 0).order('likes', { ascending: false }).limit(60);
+    const seen = new Set<string>();
+    const top = (data || []).filter((m: any) => m.message && !seen.has(m.post_id) && seen.add(m.post_id)).slice(0, 5);
+    if (!top.length) return '';
+    return `\n\n📈 הפוסטים שקיבלו הכי הרבה תגובות (למד מהסגנון והנושא, אל תעתיק):\n` + top.map((m: any) =>
+      `- ${m.likes} לייקים, ${m.comments || 0} תגובות: ${String(m.message).replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
+  } catch { return ''; }
+}
+
 app.post('/api/calendars/generate', async (req: any, res) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });
@@ -2238,8 +2323,8 @@ app.post('/api/calendars/generate', async (req: any, res) => {
       windowFrom > todayISO ? windowFrom : todayISO,
       windowTo,
     ) + hebrewAnchorsBrief(windowFrom > todayISO ? windowFrom : todayISO, windowTo);
-    const keywordBank = keywordBankFor(biz);
-    const keywordBrief = keywordBankBrief(keywordBank);
+    const { bank: keywordBank, core: keywordCore } = await loadKeywordBank(sb, biz);
+    const keywordBrief = keywordBankBrief(keywordBank, keywordCore) + await topPostsBrief(sb, biz.name);
 
     // Build prompt
     const viContext = biz.visual_identity ? `\nזהות ויזואלית: ${biz.visual_identity.slice(0, 500)}` : '';
@@ -2498,7 +2583,7 @@ app.post('/api/calendars/approve', async (req: any, res) => {
       .order('created_at', { ascending: false })
       .limit(30);
     const priorShingles: Set<string>[] = (recentForSim || []).map((p: any) => textShingles(p.content || ''));
-    const keywordBank = keywordBankFor(biz);
+    const { bank: keywordBank } = await loadKeywordBank(sb, biz);
     const bankLookup = new Set(keywordBank.flatMap(g => g.terms));
 
     const created: any[] = [];
@@ -2698,14 +2783,25 @@ function walkPhotoFields(node: unknown, push: (u: unknown) => void, depth = 0) {
   }
 }
 
+const MEMORIAL_RE = /הנצחה|שכול|לזכר/;
+// Self-service rental kit (frame screen, no crew). A different product from the
+// full service: its pictures must not show the inflatable screen or a crowd.
+function isRentalPost(bizName: string, content: string): boolean {
+  return /קולנוע/.test(bizName) && /משכירים|השכרת (ה)?ציוד|ערכת הקרנה|איסוף עצמי|מסך מסגרת/.test(content);
+}
+const RENTAL_SCENE = 'A small group of about 12-20 friends and family in a cosy Israeli living room, clubroom or small community room in the evening, sitting on sofas, chairs and cushions, watching a colourful film on a freestanding flat projection screen about 3.5 metres wide by 2 metres high: a taut white surface in a slim rigid black aluminium frame standing on two simple folding legs. The colourful film picture fills the whole screen. Relaxed do-it-yourself home movie night, no staff.';
+
 async function collectRealEventPhotos(sb: any, biz: any, rows: any[]): Promise<{ url: string }[]> {
   const urls: string[] = [];
+  const blocked = new Set<string>();
   const push = (u: unknown) => {
     if (typeof u !== 'string' || !isRealEventPhotoUrl(u)) return;
     const clean = u.split('?')[0];
     if (!urls.includes(clean)) urls.push(clean);
   };
   for (const p of rows || []) {
+    // A memorial post's photo must never illustrate any other post.
+    if (MEMORIAL_RE.test(String(p?.content || ''))) { blocked.add(String(p?.image_url || '').split('?')[0]); continue; }
     push(p?.image_url);
     if (Array.isArray(p?.image_variants)) for (const v of p.image_variants) push(v);
     push(p?.performance?.image_scene?.photoUrl);
@@ -2723,7 +2819,7 @@ async function collectRealEventPhotos(sb: any, biz: any, rows: any[]): Promise<{
       } catch { /* no folder is not a photo library */ }
     }
   }
-  return urls.map(url => ({ url }));
+  return urls.filter(url => !blocked.has(url)).map(url => ({ url }));
 }
 
 async function resolveImageVariety(sb: any, args: {
@@ -2736,7 +2832,7 @@ async function resolveImageVariety(sb: any, args: {
   let list: any[] = [];
   try {
     const { data, error } = await sb.from('content_posts')
-      .select('id, performance, scheduled_at, created_at, image_url, image_variants')
+      .select('id, content, performance, scheduled_at, created_at, image_url, image_variants')
       .eq('business_name', args.businessName)
       .order('created_at', { ascending: false })
       .limit(40);
@@ -2754,7 +2850,7 @@ async function resolveImageVariety(sb: any, args: {
 // A real photo is used as the post image itself. The caption text is untouched,
 // and no headline strip is painted on, so it doesn't collapse back into the
 // generated look. Returns null when the file can't be read.
-async function publishRealEventPhoto(sb: any, post: any, plan: ImagePlan): Promise<any | null> {
+async function publishRealEventPhoto(sb: any, post: any, plan: ImagePlan, claudeKey: string): Promise<any | null> {
   if (!plan.photoUrl) return null;
   const imgRes = await fetch(plan.photoUrl);
   if (!imgRes.ok) return null;
@@ -2762,6 +2858,11 @@ async function publishRealEventPhoto(sb: any, post: any, plan: ImagePlan): Promi
   if (buf.length < 1000 || buf.length > 12_000_000) return null;
   const sharpMod = (await import('sharp')).default;
   const jpg = await sharpMod(buf).rotate().resize({ width: 1080, withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
+  // A real photo still has to fit this post. Without a verdict, generate instead.
+  const verdict = claudeKey ? await judgeImage(claudeKey, jpg, post.content || '', '', [
+    'This is a real photo from the business library. It must match the mood, audience and activity of THIS post. Fail soldiers, a stretcher, combat gear or a memorial scene for any post that is not about exactly that.',
+  ]) : null;
+  if (!verdict?.pass) return null;
   await sb.storage.createBucket('media', { public: true }).catch(() => {});
   const fileName = `media/${post.user_id || 'anon'}/${Date.now()}-${post.id}-real.jpg`;
   const { error: upErr } = await sb.storage.from('media').upload(fileName, jpg, { contentType: 'image/jpeg', upsert: true });
@@ -2777,7 +2878,7 @@ async function publishRealEventPhoto(sb: any, post: any, plan: ImagePlan): Promi
     performance: {
       ...(post.performance || {}),
       image_scene: scene,
-      image_qc: { pass: true, score: 8, problems: [], source: 'real_photo', at },
+      image_qc: { ...verdict, source: 'real_photo', at },
     },
   }).eq('id', post.id);
   if (error) return null;
@@ -2805,6 +2906,10 @@ function brandImageChecks(bizName: string, content = ''): string[] {
   if (/הנצחה|שכול|לזכר/.test(content)) return [
     'This is a MEMORIAL post. Soldiers in berets photographed from behind on a peacetime stretcher march with Israeli flags (or at a cemetery) IS on-topic and desired: do not fail it for not showing a quiz or phones. A candle or quiet hillside also passes.',
     'Fail the image if any face is clearly visible, if the flag is wrong or garbled, if it shows combat, weapons aimed, blood or violence, cheerful or playful content, children, phones, any text, or anything that feels commercial, political or disrespectful.',
+  ];
+  if (isRentalPost(bizName, content)) return [
+    'This post is for the self-service RENTAL kit: a freestanding frame screen about 3.5x2 m for up to 50 viewers. Fail the image if it shows an inflatable screen, a large outdoor crowd, or a crew operating equipment.',
+    'The screen is missing, blank or shows no film, or a projector is visible in front of it.',
   ];
   if (/קולנוע/.test(bizName)) return [
     'A projector is visible in front of the screen or among the audience (this company projects from BEHIND the screen; showing a front projector advertises the competition).',
@@ -2897,7 +3002,8 @@ app.post('/api/posts/:id/generate-media', async (req: any, res) => {
     // so it draws the exact Hebrew letters instead of inventing gibberish.
     const calMeta = (post.performance || {}).calendar_meta || {};
     // Memorial posts (הנצחה / שכול / לזכר) get a quiet symbolic image: no people, no phones, no text.
-    const isMemorialPost = /הנצחה|שכול|לזכר/.test(String(post.content || ''));
+    const isMemorialPost = MEMORIAL_RE.test(String(post.content || ''));
+    const isRental = !isMemorialPost && isRentalPost(post.business_name || '', String(post.content || ''));
     const hebrewHeadline = isMemorialPost ? '' : (String(req.body?.overlay_text || '').trim() || pickOverlayHeadline(calMeta));
     const brandColor = biz?.color || '#1a1a2e';
 
@@ -2907,7 +3013,7 @@ app.post('/api/posts/:id/generate-media', async (req: any, res) => {
     // business-specific Hebrew scene description — feed THAT to the scene model, not the
     // (often short) post.content. Without this the model invents generic scenes that have
     // nothing to do with the business. Fallback to image_prompt then content.
-    const sceneSource = String(req.body?.scene || '').trim() || (calMeta.visual_concept as string) || post.image_prompt || topic;
+    const sceneSource = isRental ? RENTAL_SCENE : String(req.body?.scene || '').trim() || (calMeta.visual_concept as string) || post.image_prompt || topic;
     const vi = biz?.visual_identity || '';
     const bizDescription = biz?.description || '';
     const bizName = biz?.name || '';
@@ -2925,14 +3031,14 @@ app.post('/api/posts/:id/generate-media', async (req: any, res) => {
     // The scene is chosen here, from the business catalog and the last posts,
     // before any model gets to invent "a street at sunset". Memorial posts keep
     // their own brief. A real event photo, when one is due, replaces generation.
-    const imageVariety = isMemorialPost ? null : await resolveImageVariety(sb, {
+    const imageVariety = (isMemorialPost || isRental) ? null : await resolveImageVariety(sb, {
       businessName: bizName,
       postText: [post.content || '', postTheme, String(calMeta.service || '')].join('\n'),
       business: biz,
     });
     if (imageVariety?.photo) {
       try {
-        const applied = await publishRealEventPhoto(sb, post, imageVariety.photo);
+        const applied = await publishRealEventPhoto(sb, post, imageVariety.photo, claudeKey);
         if (applied) return res.json(applied);
       } catch (e: any) {
         console.error('[real-photo] using a generated scene instead:', e?.message || e);
@@ -2942,7 +3048,7 @@ app.post('/api/posts/:id/generate-media', async (req: any, res) => {
 
     const sceneDescription = varietyLock
       ? varietyLock.prompt
-      : ((claudeKey || geminiKey) && !isMemorialPost)
+      : ((claudeKey || geminiKey) && !isMemorialPost && !isRental)
       ? await (async () => {
           const claudeMessage = `You write photography briefs in the style of REAL Israeli documentary photographers (think: actual brand pages, lifestyle photographers shooting community events). NOT corporate stock. NOT LinkedIn-style.
 
@@ -3047,7 +3153,8 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
    ⚠️ THIS POST IS FOR AN ADULT AUDIENCE (seniors, grandparents with grandchildren, a military unit, volunteers or employees). This OVERRIDES the rules above about kids, running and sitting: the primary subjects are those adults. Seniors (65-85): a small group walking slowly through a real Israeli neighbourhood, some with a cane or light walker, a guide pointing at a landmark, one person holding a phone, relaxed smiles. Grandparents with grandchildren: the generations side by side, phone passed between them. Unit or volunteers: 8-15 adults in casual clothes in a team. Adults-only IS allowed here. Movement is a calm walk between stops, not running. Everything else stays: real Israeli setting, no text, no logos.
 `;
       }
-      if (isCinema && !varietyLock) brandRules = `🎬 MANDATORY for ${bizName} (Moving Cinema / קולנוע נודד) — INFLATABLE CINEMA, OUTDOORS OR INDOORS, at a REALISTIC NEIGHBORHOOD/EVENT scale (NOT concert/festival scale). The service runs in closed venues too (senior clubs, day centers, assisted-living halls, community halls, school multipurpose rooms, sports halls, ceremony halls, winter/rainy-day events). If the post text or the scene brief mentions an indoor or closed venue, seniors/pensioners, a hall, a ceremony, winter or rain, you MUST pick an INDOOR archetype (G, H, I or J) — never put such a post in a park. Otherwise pick an outdoor one. Pick ONE archetype:
+      if (isRental) brandRules = 'MANDATORY: the screen is a flat FRAME screen on folding legs, never inflatable. Small private gathering, 12-20 people, secular Israeli look, casual clothes, everyone facing the screen. The film picture is colourful and fills the screen, never blank. Nothing stands between the audience and the screen.';
+      else if (isCinema && !varietyLock) brandRules = `🎬 MANDATORY for ${bizName} (Moving Cinema / קולנוע נודד) — INFLATABLE CINEMA, OUTDOORS OR INDOORS, at a REALISTIC NEIGHBORHOOD/EVENT scale (NOT concert/festival scale). The service runs in closed venues too (senior clubs, day centers, assisted-living halls, community halls, school multipurpose rooms, sports halls, ceremony halls, winter/rainy-day events). If the post text or the scene brief mentions an indoor or closed venue, seniors/pensioners, a hall, a ceremony, winter or rain, you MUST pick an INDOOR archetype (G, H, I or J) — never put such a post in a park. Otherwise pick an outdoor one. Pick ONE archetype:
 
    ARCHETYPE A — backyard family screening (4-8 people): one family on blankets/beanbags in their own backyard, parents and 2-3 kids in pajamas, kids leaning back in awe, inflatable screen glowing in the corner of the yard
    ARCHETYPE B — neighborhood community event (15-30 people MAX): several family groups on blankets across a kibbutz lawn or schoolyard, all facing the inflatable screen, fairy lights strung between trees
@@ -3071,7 +3178,7 @@ RULES: all people are seen ONLY from behind or as silhouettes: NO faces visible 
    ✅ CLEAN SIGHTLINE: between the audience and the screen there is only open grass (outdoors) or open floor (indoors) — no table, tripod, box, device or equipment of any kind. The screen glows on its own, lit from behind; nothing stands in front of it.
    🚫 FORBIDDEN: rows of fixed cinema-theatre seats | TV screens | empty venues | a scene where the inflatable screen is not visible | suits | concert-scale crowds (max 30 visible people) | religious styling | a park or lawn when the post is about an indoor venue
 `;
-      if (isCinema && !varietyLock && /אולם|גמלא|מועדון|בית אבות|דיור מוגן|חורף|גשם|סגור|מתנ"ס|מתנס|טקס|חדר/.test(`${post.content || ''} ${sceneSource || ''}`)) {
+      if (isCinema && !isRental && !varietyLock && /אולם|גמלא|מועדון|בית אבות|דיור מוגן|חורף|גשם|סגור|מתנ"ס|מתנס|טקס|חדר/.test(`${post.content || ''} ${sceneSource || ''}`)) {
         brandRules += `
    ⚠️ THIS POST IS ABOUT A CLOSED VENUE, WINTER OR A CEREMONY. You MUST pick INDOOR archetype G, H, I or J: an enclosed hall with walls, a ceiling and windows, people in autumn/winter clothes (cardigans, jackets) if relevant, the inflatable screen glowing inside the room. NOT a park, NOT a lawn, NOT grass, NOT an evening sky, NOT summer clothing. The outdoor archetypes A-F are forbidden for this post.
 `;
@@ -3183,7 +3290,7 @@ FINAL CHECK: the space between the audience and the glowing screen is empty open
     //    not the LLM-enhanced finalPrompt (which is non-deterministic).
     const wantFresh = req.query.force === '1' || req.body?.force === true;
     const imageCacheKey = mediaCacheKey('image', [
-      varietyLock ? 'v3-scene' : 'v2-font',
+      isRental ? 'v4-rental' : varietyLock ? 'v3-scene' : 'v2-font',
       post.business_id || post.business_name,
       topic.slice(0, 500),
       hebrewHeadline,
@@ -4232,14 +4339,14 @@ async function publishToInstagram(
 }
 
 const MAX_PUBLISH_FAILURES = 3;
+const MAX_QC_RETRIES = 4;
 
 // Skipped (owner, preview email, stale holiday, cadence) and blocked (three
 // failed attempts) posts stay in the table but never publish.
 function isPublishable(p: any): boolean {
   const pf = p.performance || {};
   if (pf.skipped || pf.publish_blocked) return false;
-  // An image the quality gate failed waits for the owner: pick another image
-  // (which re-judges) or approve it as is. It shows on the overview meanwhile.
+  // An image the quality gate failed is replaced by the media-fill cron.
   if (pf.image_qc && pf.image_qc.pass === false && p.status !== 'approved') return false;
   return true;
 }
@@ -4697,10 +4804,10 @@ app.get('/api/cron/media-fill', async (req: any, res) => {
     // has 300 seconds.
     const missing = (postsRaw || []).filter(isPublishable).map((p: any) => ({ ...p, retry: false }));
 
-    // Images the quality gate failed used to wait for the owner forever, and
-    // the post silently never published (22 of them by 13.11). Regenerate
-    // upcoming ones automatically, at most twice each; after that it waits.
-    const nowIso = new Date().toISOString();
+    // Images the quality gate failed are replaced automatically; nothing waits
+    // for the owner. After MAX_QC_RETRIES the post moves 4 days ahead and starts
+    // over; after two moves it is dropped with a reason.
+    const nowIso = new Date(Date.now() - 2 * 86400000).toISOString();
     const in3w = new Date(Date.now() + 21 * 86400000).toISOString();
     const { data: failedRaw } = await sb
       .from('content_posts')
@@ -4713,34 +4820,20 @@ app.get('/api/cron/media-fill', async (req: any, res) => {
     const failed = (failedRaw || []).filter((p: any) => {
       const pf = p.performance || {};
       return pf.image_qc && pf.image_qc.pass === false && !pf.skipped && !pf.publish_blocked
-        && !pf.image_chosen_by_owner && (pf.qc_retries || 0) < 2;
+        && !pf.image_chosen_by_owner && (pf.qc_retries || 0) < MAX_QC_RETRIES;
     }).map((p: any) => ({ ...p, retry: true }));
 
-    // Posts that exhausted their retries within 3 days of publishing would
-    // otherwise be skipped silently. Tell the owner once.
-    try {
-      const in3d = new Date(Date.now() + 3 * 86400000).toISOString();
-      const stuck = (failedRaw || []).filter((p: any) => {
-        const pf = p.performance || {};
-        return pf.image_qc && pf.image_qc.pass === false && !pf.skipped && !pf.publish_blocked
-          && !pf.image_chosen_by_owner && (pf.qc_retries || 0) >= 2 && !pf.stuck_notified
-          && p.scheduled_at <= in3d;
-      });
-      if (stuck.length) {
-        const { data: notifRow } = await sb.from('user_api_keys').select('key_value').eq('key_name', 'NOTIFICATION_EMAIL').limit(1).maybeSingle();
-        const to = notifRow?.key_value || process.env.REPORT_EMAIL || '';
-        if (to) {
-          const rows = stuck.map((p: any) => `<li>${p.business_name} — ${new Date(p.scheduled_at).toLocaleString('he-IL')}</li>`).join('');
-          const sent = await sendEmail(to, `⚠️ ${stuck.length} פוסטים תקועים — התמונה נפסלה`,
-            `<div dir="rtl"><p>הפוסטים הבאים לא יפורסמו כי התמונה נפסלה בבקרת האיכות אחרי 2 ניסיונות:</p><ul>${rows}</ul><p><a href="https://dashboard-steel-delta-52.vercel.app">פתח את הדשבורד</a> כדי לבחור תמונה ידנית.</p></div>`);
-          if (sent.ok) {
-            for (const p of stuck) {
-              await sb.from('content_posts').update({ performance: { ...(p.performance || {}), stuck_notified: new Date().toISOString() } }).eq('id', p.id);
-            }
-          }
-        }
-      }
-    } catch (e) { /* notification is best-effort */ }
+    for (const p of (failedRaw || []) as any[]) {
+      const pf = p.performance || {};
+      if (!(pf.image_qc && pf.image_qc.pass === false) || pf.skipped || pf.publish_blocked) continue;
+      if ((pf.qc_retries || 0) < MAX_QC_RETRIES) continue;
+      const moves = pf.qc_moves || 0;
+      await sb.from('content_posts').update(moves < 2
+        ? { scheduled_at: new Date(Math.max(Date.now(), new Date(p.scheduled_at).getTime()) + 4 * 86400000).toISOString(),
+            performance: { ...pf, qc_retries: 0, qc_moves: moves + 1 } }
+        : { performance: { ...pf, skipped: { reason: 'לא נוצרה תמונה מתאימה', at: new Date().toISOString() } } }
+      ).eq('id', p.id).is('published_at', null);
+    }
 
     const posts = [...missing, ...failed].slice(0, failed.length ? 2 : 3);
     if (!posts.length) return res.json({ message: 'no posts need media' });

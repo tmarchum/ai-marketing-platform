@@ -263,14 +263,25 @@ export function keywordBankFor(biz: any): KeywordGroup[] {
   return terms.length ? [{ service: 'כללי', landing: '', terms }] : [];
 }
 
-export function keywordBankBrief(bank: KeywordGroup[]): string {
+// Validates a bank read from the database, so a malformed row can't break planning.
+export function parseKeywordGroups(raw: unknown): KeywordGroup[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((g: any) => ({
+    service: String(g?.service || '').trim(),
+    landing: String(g?.landing || '').trim(),
+    ...(g?.note ? { note: String(g.note) } : {}),
+    terms: (Array.isArray(g?.terms) ? g.terms : []).filter((t: any) => typeof t === 'string' && t.trim().length >= 3).map((t: string) => t.trim()),
+  })).filter(g => g.service && g.terms.length);
+}
+
+export function keywordBankBrief(bank: KeywordGroup[], core: string[] = bank === CINEMA_KEYWORD_BANK ? CORE_KEYWORDS : []): string {
   if (!bank.length) return '';
   const L: string[] = ['', '🔎 בנק מילות חיפוש (מה שאנשים באמת מקלידים בגוגל):'];
   for (const g of bank) {
     L.push(`• ${g.service}${g.landing ? ` [${g.landing}]` : ''}: ${g.terms.join(' | ')}${g.note ? `  — ${g.note}` : ''}`);
   }
-  if (bank === CINEMA_KEYWORD_BANK) {
-    L.push(`ביטויי ליבה (הכי הרבה ביקוש): ${CORE_KEYWORDS.join(' | ')} — כל אחד מהם חייב להופיע לפחות בפוסט אחד בחודש, גם אם צריך פוסט מוקדש (למשל פוסט על המסך המתנפח עצמו).`);
+  if (core.length) {
+    L.push(`ביטויי ליבה (הכי הרבה ביקוש): ${core.join(' | ')} — כל אחד מהם חייב להופיע לפחות בפוסט אחד בחודש, גם אם צריך פוסט מוקדש.`);
   }
   L.push('חוקים: בכל פוסט שדה "keywords" עם 2-3 ביטויים מהקבוצה של אותו שירות בלבד. פרוס את כל הביטויים על פני החודש כך שכמה שיותר מהבנק יכוסה, ואל תחזור על אותו ביטוי בפוסטים סמוכים. אין להכניס ביטויי מסלול השכרה לפוסט של שירות מלא ולהפך. הביטוי ייכנס לטקסט בצורה טבעית, לא כרשימה.');
   return L.join('\n');

@@ -10,7 +10,7 @@ const TABS = [
   { id: "home", label: "סקירה", icon: "layout-dashboard" },
   { id: "seo", label: "קידום אורגני", icon: "seo", admin: true },
   { id: "growth", label: "צמיחה", icon: "trending-up" },
-  { id: "queue", label: "לאישור", icon: "circle-check" },
+  { id: "queue", label: "פוסטים", icon: "circle-check" },
   { id: "leads", label: "פניות", icon: "address-book" },
   { id: "calendar", label: "לוח פרסום", icon: "calendar-event" },
   { id: "ads", label: "פרסום ממומן", icon: "speakerphone", admin: true },
@@ -351,8 +351,8 @@ function PostCard({ p, color, focused, onChange, reload }) {
 
   const status = p.skipped ? { cls: "muted", t: "מדולג — לא יתפרסם" }
     : p.blocked ? { cls: "bad", t: "הפרסום נכשל ונעצר" }
-    : p.qc && !p.qc.pass && !p.approved ? { cls: "bad", t: "התמונה נכשלה בבדיקה — מחכה לך" }
-    : p.approved ? { cls: "good", t: "אושר ✓" }
+    : p.qc && !p.qc.pass && !p.approved ? { cls: "bad", t: "התמונה מוחלפת אוטומטית" }
+    : p.approved ? { cls: "good", t: "יפורסם אוטומטית ✓" }
     : { cls: "neutral", t: p.qc ? `תמונה עברה · ${p.qc.score}/10` : "יתפרסם אוטומטית" };
   const first = p.content.split("\n")[0];
 
@@ -396,7 +396,6 @@ function PostCard({ p, color, focused, onChange, reload }) {
             : editing
               ? <><button className="o-btn" disabled={!!busy} onClick={() => act("edit", { content: txt })}>שמור</button><button className="o-ghost" onClick={() => { setEditing(false); setTxt(p.content); }}>ביטול</button></>
               : <>
-                {!p.approved && <button className="o-btn" disabled={!!busy} onClick={() => act("approve")}>{busy === "approve" ? "…" : "אשר"}</button>}
                 <button className="o-ghost" disabled={!!busy} onClick={newImage}>{busy === "img" ? "יוצר תמונה…" : "תמונה חדשה"}</button>
                 <label className="o-ghost o-file">{busy === "up" ? "מעלה…" : "העלה צילום"}<input type="file" accept="image/*" onChange={e => { upload(e.target.files?.[0]); e.target.value = ""; }} /></label>
                 <button className="o-ghost" onClick={() => { setEditing(true); setOpen(true); }}>ערוך</button>
