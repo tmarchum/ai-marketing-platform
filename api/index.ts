@@ -4434,6 +4434,8 @@ const MAX_QC_RETRIES = 4;
 function isPublishable(p: any): boolean {
   const pf = p.performance || {};
   if (pf.skipped || pf.publish_blocked) return false;
+  // An edit the owner asked for is still on its way: don't publish the old image.
+  if (pf.image_edit?.status === 'pending') return false;
   // An image the quality gate failed is replaced by the media-fill cron.
   if (pf.image_qc && pf.image_qc.pass === false && p.status !== 'approved') return false;
   return true;
@@ -4913,10 +4915,75 @@ app.get('/api/cron/monthly-calendar', async (req: any, res) => {
 // that lack media. Runs daily; drains the backlog created by the
 // monthly-calendar cron within a few days, well before publish dates.
 // ══════════════════════════════════════════════════════════════
+// Edits to an existing image ("remove X, keep the rest"), requested through
+// performance.image_edit = { status: 'pending', instruction, source_url? }.
+// The original stays in the gallery, and the post waits until the edit is in.
+async function processImageEdits(sb: any): Promise<any[]> {
+  const { data: rows } = await sb.from('content_posts')
+    .select('id, user_id, image_url, image_variants, performance')
+    .is('published_at', null).eq('performance->image_edit->>status', 'pending').limit(2);
+  const out: any[] = [];
+  for (const post of rows || []) {
+    const pf = post.performance || {};
+    const edit = pf.image_edit;
+    const attempts = (edit.attempts || 0) + 1;
+    let error = '';
+    try {
+      const key = await getUserKey(sb, post.user_id, 'GEMINI_API_KEY');
+      if (!key) throw new Error('GEMINI_API_KEY not set');
+      const src = await fetch(edit.source_url || post.image_url);
+      if (!src.ok) throw new Error(`source image ${src.status}`);
+      const sharpMod = (await import('sharp')).default;
+      const input = await sharpMod(Buffer.from(await src.arrayBuffer())).jpeg({ quality: 92 }).toBuffer();
+      const prompt = `Edit this photo. ${edit.instruction}\nChange nothing else: same composition, framing, people, clothing, light and colours. Do not add any object, text, logo or watermark.`;
+      let b64 = '';
+      for (const model of ['gemini-3-pro-image-preview', 'gemini-2.5-flash-image']) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 90_000);
+        try {
+          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ac.signal,
+            body: JSON.stringify({
+              contents: [{ parts: [{ inlineData: { mimeType: 'image/jpeg', data: input.toString('base64') } }, { text: prompt }] }],
+              generationConfig: { responseModalities: ['IMAGE'] },
+            }),
+          });
+          const d = await r.json() as any;
+          b64 = (d.candidates?.[0]?.content?.parts || []).find((p: any) => p.inlineData?.mimeType?.startsWith('image/'))?.inlineData?.data || '';
+          if (b64) break;
+          error += `${model}: ${d.error?.message || 'no image'} | `;
+        } catch (e: any) { error += `${model}: ${e.name === 'AbortError' ? 'timeout' : 'request failed'} | `; }
+        finally { clearTimeout(timer); }
+      }
+      if (!b64) throw new Error(error || 'no image');
+      const jpg = await sharpMod(Buffer.from(b64, 'base64')).resize({ width: 1080, withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer();
+      const fileName = `media/${post.user_id || 'anon'}/${Date.now()}-${post.id}-edit.jpg`;
+      const { error: upErr } = await sb.storage.from('media').upload(fileName, jpg, { contentType: 'image/jpeg', upsert: true });
+      if (upErr) throw new Error(upErr.message);
+      const url = sb.storage.from('media').getPublicUrl(fileName).data.publicUrl;
+      await sb.from('content_posts').update({
+        image_url: url, image_variants: mergeGallery([url], post.image_url, post.image_variants),
+        performance: { ...pf, image_qc: null, image_edit: { ...edit, status: 'done', attempts, at: new Date().toISOString() } },
+      }).eq('id', post.id);
+      out.push({ id: post.id, ok: true });
+    } catch (e: any) {
+      const msg = String(e?.message || e).slice(0, 300);
+      await sb.from('content_posts').update({
+        performance: { ...pf, image_edit: { ...edit, attempts, last_error: msg } },
+      }).eq('id', post.id);
+      out.push({ id: post.id, ok: false, error: msg });
+    }
+  }
+  return out;
+}
+
 app.get('/api/cron/media-fill', async (req: any, res) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });
   try {
+    // Requested edits come first and get a run of their own.
+    const edits = await processImageEdits(sb);
+    if (edits.length) return res.json({ edits });
     const { data: postsRaw } = await sb
       .from('content_posts')
       .select('id, business_name, scheduled_at, performance')

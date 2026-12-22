@@ -1,0 +1,23 @@
+name: Run a dashboard job now
+
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which job to run
+        required: true
+        type: choice
+        options: [media-fill, learning, metrics]
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call the job
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          JOB: ${{ inputs.job }}
+        run: |
+          curl -sS --fail-with-body --max-time 310 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://dashboard-steel-delta-52.vercel.app/api/cron/${JOB}"
