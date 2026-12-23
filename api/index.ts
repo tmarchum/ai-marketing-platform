@@ -4987,13 +4987,52 @@ async function processImageEdits(sb: any): Promise<any[]> {
   return out;
 }
 
+// Text corrections to a post that is already live, requested through
+// performance.fb_edit = { status: 'pending' }: the Facebook post takes the text
+// now stored in content. Instagram captions cannot be edited through the API.
+async function processLiveTextEdits(sb: any): Promise<any[]> {
+  const { data: rows } = await sb.from('content_posts')
+    .select('id, business_name, content, hashtags, fb_post_id, performance')
+    .not('published_at', 'is', null).not('fb_post_id', 'is', null)
+    .eq('performance->fb_edit->>status', 'pending').limit(3);
+  const out: any[] = [];
+  for (const post of rows || []) {
+    const pf = post.performance || {};
+    const attempts = (pf.fb_edit.attempts || 0) + 1;
+    let error = '';
+    try {
+      const { data: biz } = await sb.from('businesses').select('social').eq('name', post.business_name).maybeSingle();
+      const tokens = biz?.social?.facebook?.tokens || {};
+      const token = tokens.META_PAGE_ACCESS_TOKEN || tokens.META_ACCESS_TOKEN;
+      if (!token) throw new Error('no page token');
+      const tags = (post.hashtags || []).map((h: string) => h.startsWith('#') ? h : `#${h}`).join(' ');
+      const message = tagSiteLinks(post.content || '', post.id) + (tags ? '\n\n' + tags : '');
+      const r = await fetch(`https://graph.facebook.com/v25.0/${post.fb_post_id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, access_token: token }), signal: AbortSignal.timeout(20_000),
+      });
+      const d: any = await r.json();
+      if (d.error || !d.success) throw new Error(d.error?.message || 'not accepted');
+    } catch (e: any) { error = String(e?.message || e).slice(0, 300); }
+    await sb.from('content_posts').update({
+      performance: { ...pf, fb_edit: {
+        ...pf.fb_edit, attempts, at: new Date().toISOString(),
+        status: error ? (attempts >= 3 ? 'failed' : 'pending') : 'done', last_error: error || null,
+      } },
+    }).eq('id', post.id);
+    out.push({ id: post.id, ok: !error, error: error || undefined });
+  }
+  return out;
+}
+
 app.get('/api/cron/media-fill', async (req: any, res) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });
   try {
     // Requested edits come first and get a run of their own.
+    const liveEdits = await processLiveTextEdits(sb);
     const edits = await processImageEdits(sb);
-    if (edits.length) return res.json({ edits });
+    if (edits.length || liveEdits.length) return res.json({ edits, liveEdits });
     const { data: postsRaw } = await sb
       .from('content_posts')
       .select('id, business_name, scheduled_at, performance')
