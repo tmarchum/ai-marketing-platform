@@ -956,7 +956,10 @@ app.get('/api/owner/overview', async (req: any, res) => {
     const since14 = new Date(now - 14 * OWNER_DAY).toISOString();
     const until7 = new Date(now + 7 * OWNER_DAY).toISOString();
 
-    const [{ data: leads }, { data: posts }] = await Promise.all([
+    // site_events: what the sites themselves counted (visits and contact clicks), which
+    // is where most enquiries start. The leads table alone showed 0 for real activity.
+    const [{ data: events }, { data: leads }, { data: posts }] = await Promise.all([
+      sb.from('site_events').select('business, event, post, at').gte('at', new Date(now - 7 * OWNER_DAY).toISOString()).limit(5000),
       ids.length ? sb.from('leads').select('business_id, created_at').in('business_id', ids).gte('created_at', since14) : { data: [] },
       names.length ? sb.from('content_posts').select('*').in('business_name', names)
         .or(`published_at.gte.${new Date(now - 7 * OWNER_DAY).toISOString()},and(published_at.is.null,scheduled_at.lte.${until7})`)
@@ -967,6 +970,8 @@ app.get('/api/owner/overview', async (req: any, res) => {
     const rows = businesses.map((b: any) => {
       const mine = (posts || []).filter((p: any) => p.business_name === b.name);
       const lb = (leads || []).filter((l: any) => l.business_id === b.id);
+      const site = /קולנוע/.test(b.name) ? 'cinema' : /חידונ/.test(b.name) ? 'quiz' : null;
+      const ev = site ? (events || []).filter((e: any) => e.business === site && e.post !== '00000000') : null;
       const upcoming = mine.filter((p: any) => !p.published_at && p.scheduled_at && !(p.performance || {}).skipped)
         .sort((a: any, c: any) => a.scheduled_at.localeCompare(c.scheduled_at));
       const attention = upcoming.map((p: any) => {
@@ -975,6 +980,8 @@ app.get('/api/owner/overview', async (req: any, res) => {
       }).filter(Boolean);
       return {
         ...b,
+        visitsThisWeek: ev ? ev.filter((e: any) => e.event === 'visit').length : null,
+        contactsThisWeek: ev ? ev.filter((e: any) => e.event !== 'visit').length : null,
         leadsThisWeek: lb.filter((l: any) => l.created_at >= weekAgo).length,
         leadsLastWeek: lb.filter((l: any) => l.created_at < weekAgo).length,
         publishedThisWeek: mine.filter((p: any) => p.published_at && p.published_at >= weekAgo).length,
@@ -6936,7 +6943,7 @@ app.post('/api/t', express.text({ type: '*/*', limit: '2kb' }), async (req: any,
     if (!business || !sb) return res.status(204).end();
     if (/bot|crawl|spider|headless|lighthouse|preview/i.test(String(req.headers['user-agent'] || ''))) return res.status(204).end();
     const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    const event = ['visit', 'whatsapp', 'phone', 'email'].includes(b.e) ? b.e : null;
+    const event = ['visit', 'whatsapp', 'phone', 'email', 'form'].includes(b.e) ? b.e : null;
     if (!event) return res.status(204).end();
     await sb.from('site_events').insert({
       business, event,

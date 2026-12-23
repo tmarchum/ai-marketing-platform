@@ -144,7 +144,7 @@ function Seo() {
     <div className="o-seo">
       <div className="o-hello">
         <h1>קידום אורגני</h1>
-        <span>המטרה: מקום ראשון בחיפוש בכל שירות{updated ? ` · נמדד לאחרונה ${dm(updated)}` : ""}</span>
+        <span>המטרה: רוב הביטויים ב-5 הראשונים עד 28.2.2027{updated ? ` · נמדד לאחרונה ${dm(updated)}` : ""}</span>
       </div>
 
       {decisions.length > 0 && (
@@ -247,12 +247,13 @@ function Home({ overview, onOpenPost, onGo }) {
             <div className="o-biz-body">
               <h2>{b.name}</h2>
               <div className="o-stats">
-                <Stat n={b.leadsThisWeek} label="פניות השבוע" prev={b.leadsLastWeek} />
-                <Stat n={b.publishedThisWeek} label="פורסמו" />
-                <Stat n={b.scheduledNextWeek} label="מתוכננים" />
+                {b.visitsThisWeek != null && <Stat n={b.visitsThisWeek} label="כניסות לאתר השבוע" />}
+                {b.contactsThisWeek != null && <Stat n={b.contactsThisWeek} label="לחצו ליצירת קשר" />}
+                <Stat n={b.leadsThisWeek} label="פניות שנרשמו" prev={b.leadsLastWeek} />
               </div>
+              <p className="o-muted">פוסטים: פורסמו {b.publishedThisWeek} השבוע, מתוכננים {b.scheduledNextWeek}</p>
               {b.attention.length === 0
-                ? <div className="o-ok"><i className="ti ti-circle-check" aria-hidden="true" /> מוכן לשבוע</div>
+                ? <div className="o-ok"><i className="ti ti-circle-check" aria-hidden="true" /> הפוסטים מוכנים לשבוע</div>
                 : b.attention.slice(0, 3).map(a => (
                   <button key={a.postId} className={`o-alert ${a.level}`} onClick={() => onOpenPost(a.postId)}>
                     <i className="ti ti-alert-triangle" aria-hidden="true" /><span>{a.text}</span><small>{heShort.format(new Date(a.scheduledAt))}</small>
@@ -467,7 +468,7 @@ function Growth() {
                 : <ul className="o-src">{sources.map(([k, n]) => <li key={k}><span>{g.sources[k] || k}</span><b>{n}</b></li>)}</ul>}
 
               <h3 className="o-gh">נראות בעוזרי AI</h3>
-              <p className="o-muted">בדיקה אחרונה ({ai.date.split("-").reverse().join(".")}): הופיע ב-{ai.found} מתוך {ai.total} שאלות. הבדיקה הבאה ב-28.11.</p>
+              <p className="o-muted">בדיקה אחרונה ({ai.date.split("-").reverse().join(".")}): הופיע ב-{ai.found} מתוך {ai.total} שאלות.</p>
 
               <h3 className="o-gh">ערוצים · {done}/{b.channels.length} בוצעו</h3>
               <ul className="o-chan">
