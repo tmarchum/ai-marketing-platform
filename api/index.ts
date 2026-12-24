@@ -3837,7 +3837,7 @@ ${JSON.stringify(rows, null, 1)}
       const r = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: 'claude-sonnet-5-6', max_tokens: 1200, messages: [{ role: 'user', content: prompt }] }),
+        body: JSON.stringify({ model: 'claude-sonnet-5-6', max_tokens: 4000, messages: [{ role: 'user', content: prompt }] }),
       });
       const d: any = await r.json();
       if (d.error) { out.push({ business: biz.name, error: d.error.message }); continue; }
