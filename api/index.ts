@@ -1384,11 +1384,11 @@ app.post('/api/content/claude', async (req: any, res) => {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ model: 'claude-sonnet-5-6', max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
     });
     const d = await r.json();
     if (d.error) throw new Error(d.error.message);
-    res.json({ text: d.content?.[0]?.text || '' });
+    res.json({ text: (d.content || []).find((c: any) => c.type === 'text')?.text || '' });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -3837,11 +3837,11 @@ ${JSON.stringify(rows, null, 1)}
       const r = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 1200, messages: [{ role: 'user', content: prompt }] }),
+        body: JSON.stringify({ model: 'claude-sonnet-5-6', max_tokens: 1200, messages: [{ role: 'user', content: prompt }] }),
       });
       const d: any = await r.json();
       if (d.error) { out.push({ business: biz.name, error: d.error.message }); continue; }
-      const learnings = String(d.content?.[0]?.text || '').trim();
+      const learnings = String((d.content || []).find((c: any) => c.type === 'text')?.text || '').trim();
       if (!learnings) { out.push({ business: biz.name, error: 'empty answer from Claude' }); continue; }
 
       await sb.from('businesses').update({
@@ -6086,7 +6086,7 @@ async function runApify(actorId: string, input: any, apifyToken: string): Promis
 // Helper: call Claude — throws on API error so callers get a meaningful message
 // Tries newest model first, falls back to older ones if any API error
 async function callClaude(prompt: string, apiKey: string, maxTokens = 1200): Promise<string> {
-  const MODELS = ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-3-5-sonnet-20241022'];
+  const MODELS = ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-sonnet-5-6'];
   let lastErr = '';
   for (const model of MODELS) {
     try {
@@ -6199,7 +6199,7 @@ async function callClaudeForJson(
   apiKey: string,
   maxTokens = 8000
 ): Promise<any> {
-  const MODELS = ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-3-5-sonnet-20241022'];
+  const MODELS = ['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-sonnet-5-6'];
   let lastErr = '';
   for (const model of MODELS) {
     try {
