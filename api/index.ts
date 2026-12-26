@@ -2077,6 +2077,12 @@ async function collectReach(sb: any, businesses: any[], today: string) {
       return await res.json() as any;
     };
     const note = (m: string) => { if (!r.errors.includes(m) && r.errors.length < 4) r.errors.push(m); };
+    // Which Meta app publishes for this page (name and id only, never the token):
+    // while that app is in development mode its posts are hidden from the public.
+    try {
+      const t = await get(`debug_token?input_token=${encodeURIComponent(token)}`);
+      if (t.data) r.app = { id: t.data.app_id, name: t.data.application };
+    } catch { /* informational only */ }
     for (const p of posts || []) {
       try {
         if (p.fb_post_id) {
