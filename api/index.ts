@@ -2116,6 +2116,56 @@ async function collectReach(sb: any, businesses: any[], today: string) {
   return out;
 }
 
+// One-off, approved by the owner on 27.12.2026: hide (never delete) every Facebook post
+// this dashboard published before that day, because many carry outdated prices and offers.
+// The -test route hides a single post, so the result can be checked before the rest.
+// Undo: POST is_hidden=false to the same post ids; each post keeps performance.fb_hidden_at.
+const hideOldPosts = (max: number) => async (_req: any, res: any) => {
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  try {
+    const { data: businesses } = await sb.from('businesses').select('name, social');
+    const tokens = new Map((businesses || []).map((b: any) => [b.name, b.social?.facebook?.tokens || {}]));
+    const { data: rows, error } = await sb.from('content_posts').select('id, business_name, fb_post_id, performance')
+      .eq('status', 'published').not('fb_post_id', 'is', null).lt('published_at', '2026-12-26T22:00:00Z')
+      .order('published_at', { ascending: false }).limit(500);
+    if (error) throw error;
+    const todo = (rows || []).filter((p: any) => !p.performance?.fb_hidden_at).slice(0, max);
+    const out: any = { hidden: 0, failed: 0, ids: [], errors: {} as Record<string, number> };
+    const started = Date.now();
+    const one = async (p: any) => {
+      if (Date.now() - started > 240_000) return;
+      const t: any = tokens.get(p.business_name) || {};
+      const id = String(p.fb_post_id).includes('_') ? p.fb_post_id : `${t.META_PAGE_ID}_${p.fb_post_id}`;
+      const url = `https://graph.facebook.com/v25.0/${id}`;
+      const send = async (body: Record<string, string>) => (await (await fetch(url, {
+        method: 'POST', body: new URLSearchParams({ ...body, access_token: t.META_ACCESS_TOKEN || '' }), signal: AbortSignal.timeout(20_000),
+      })).json()) as any;
+      let msg = '';
+      try {
+        let hidden = false;
+        for (const body of [{ is_hidden: 'true' }, { timeline_visibility: 'hidden' }] as Record<string, string>[]) {
+          const d = await send(body);
+          if (d.error) { msg = d.error.message; continue; }
+          const check: any = await (await fetch(`${url}?fields=is_hidden,timeline_visibility&access_token=${encodeURIComponent(t.META_ACCESS_TOKEN || '')}`, { signal: AbortSignal.timeout(20_000) })).json();
+          if (check.is_hidden === true) { hidden = true; break; }
+          msg = check.error?.message || `accepted but is_hidden=${check.is_hidden}, timeline_visibility=${check.timeline_visibility}`;
+        }
+        if (hidden) {
+          await sb.from('content_posts').update({ performance: { ...(p.performance || {}), fb_hidden_at: new Date().toISOString() } }).eq('id', p.id);
+          out.hidden++; if (out.ids.length < 5) out.ids.push(id);
+          return;
+        }
+      } catch (e: any) { msg = e.message; }
+      out.failed++; out.errors[msg.slice(0, 160)] = (out.errors[msg.slice(0, 160)] || 0) + 1;
+    };
+    for (let i = 0; i < todo.length; i += 5) await Promise.all(todo.slice(i, i + 5).map(one));
+    res.json({ ...out, considered: todo.length });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+};
+app.get('/api/cron/hide-old-posts-test', hideOldPosts(1));
+app.get('/api/cron/hide-old-posts', hideOldPosts(500));
+
 app.get('/api/cron/metrics', async (req: any, res) => {
   // Optional auth: Vercel cron sends Authorization header
   const sb = getSupabase();
