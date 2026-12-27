@@ -2178,14 +2178,18 @@ app.get('/api/cron/show-posts', async (_req: any, res: any) => {
       const id = String(p.fb_post_id).includes('_') ? p.fb_post_id : `${t.META_PAGE_ID}_${p.fb_post_id}`;
       const url = `https://graph.facebook.com/v25.0/${id}`;
       try {
-        const d: any = await (await fetch(url, { method: 'POST', body: new URLSearchParams({ timeline_visibility: 'normal', access_token: t.META_ACCESS_TOKEN || '' }), signal: AbortSignal.timeout(20_000) })).json();
-        const check: any = await (await fetch(`${url}?fields=is_hidden&access_token=${encodeURIComponent(t.META_ACCESS_TOKEN || '')}`, { signal: AbortSignal.timeout(20_000) })).json();
-        const shown = check.is_hidden === false;
+        let shown = false; const tries: string[] = [];
+        for (const v of ['normal', 'visible', 'forced_allow']) {
+          const d: any = await (await fetch(url, { method: 'POST', body: new URLSearchParams({ timeline_visibility: v, access_token: t.META_ACCESS_TOKEN || '' }), signal: AbortSignal.timeout(20_000) })).json();
+          const check: any = await (await fetch(`${url}?fields=is_hidden,timeline_visibility&access_token=${encodeURIComponent(t.META_ACCESS_TOKEN || '')}`, { signal: AbortSignal.timeout(20_000) })).json();
+          tries.push(`${v}: ${d.error?.message || 'accepted'}; now ${check.timeline_visibility}, hidden=${check.is_hidden}`);
+          if (check.is_hidden === false) { shown = true; break; }
+        }
         if (shown) {
           const { fb_hidden_at: _gone, ...rest } = p.performance as any;
           await sb.from('content_posts').update({ performance: rest }).eq('id', p.id);
         }
-        out.push({ id, shown, error: d.error?.message || check.error?.message });
+        out.push({ id, shown, tries });
       } catch (e: any) { out.push({ id, shown: false, error: 'request failed' }); }
     }
     res.json({ posts: out });
