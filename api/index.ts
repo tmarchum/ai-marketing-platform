@@ -6609,11 +6609,25 @@ const FB_APP_ID = (process.env.FB_APP_ID || '').trim();
 const FB_APP_SECRET = (process.env.FB_APP_SECRET || '').trim();
 const PROD_URL = 'https://dashboard-steel-delta-52.vercel.app';
 
+// This app is still in development mode in Meta: posts published through it are visible
+// only to the app's own admins (happened Apr-Dec 2026). Block connecting through it.
+// Setting FB_APP_ID to a live app lifts the block by itself.
+const FB_DEV_MODE_APP_IDS = ['1258492312537006'];
+const fbLoginBlocked = () => FB_DEV_MODE_APP_IDS.includes(FB_APP_ID);
+const FB_BLOCKED_PAGE = `<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>החיבור לפייסבוק חסום</title>
+<body style="font-family:system-ui,Arial,sans-serif;max-width:560px;margin:12vh auto;padding:0 20px;line-height:1.7;color:#1f2937">
+<h1 style="font-size:24px">החיבור מחדש לפייסבוק חסום בכוונה</h1>
+<p>הפרסום לפייסבוק ולאינסטגרם מחובר דרך אפליקציה אחרת, ואין צורך להתחבר שוב.</p>
+<p>הכפתור הזה מתחבר דרך אפליקציה שנמצאת במצב פיתוח. פוסטים שעולים דרכה לא נראים לציבור.</p>
+<p>אם הפרסום הפסיק לעבוד, צריך קודם להעביר את הדשבורד לאפליקציה הפעילה.</p>
+<p><a href="/">חזרה לדשבורד</a></p></body></html>`;
+
 // Step 1: Redirect user to Facebook login dialog
 // Accepts user_id via query (?u=...) or auth header so we can attribute pages
 // even when the browser navigates here directly (no Bearer header).
 app.get('/api/auth/facebook', (req: any, res) => {
   if (!FB_APP_ID) return res.status(503).json({ error: 'FB_APP_ID not configured' });
+  if (fbLoginBlocked()) return res.status(409).type('html').send(FB_BLOCKED_PAGE);
   const redirectUri = `${PROD_URL}/api/auth/facebook/callback`;
   // Verified scope names (Meta UI shows "instagram_content_publishing" but actual OAuth scope is "instagram_content_publish")
   // Note: pages_messaging + pages_manage_metadata require adding "Messenger Platform"
@@ -6628,6 +6642,7 @@ app.get('/api/auth/facebook', (req: any, res) => {
 
 // Step 2: Handle callback from Facebook
 app.get('/api/auth/facebook/callback', async (req, res) => {
+  if (fbLoginBlocked()) return res.status(409).type('html').send(FB_BLOCKED_PAGE);
   const { code, error: fbError, state } = req.query;
   if (fbError || !code) {
     return res.redirect(`${PROD_URL}/#fb-error=${encodeURIComponent(fbError as string || 'no_code')}`);
