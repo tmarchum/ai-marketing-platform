@@ -2195,6 +2195,53 @@ app.get('/api/cron/show-posts', async (_req: any, res: any) => {
     res.json({ posts: out });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
+// Read only: what each business is connected to on Meta and who published its recent
+// posts. Returns names, ids, permissions and expiry; never a token.
+app.get('/api/cron/fb-audit', async (_req: any, res: any) => {
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  try {
+    const { data: businesses } = await sb.from('businesses').select('name, social');
+    const out: any = { dashboard_login_app: null, businesses: {} };
+    const day = (s: any) => (s ? new Date(s * 1000).toISOString().slice(0, 10) : 'never');
+    const loginApp = (process.env.FB_APP_ID || '').trim();
+    out.dashboard_login_app = { id: loginApp || 'not set' };
+    for (const b of businesses || []) {
+      const r: any = out.businesses[b.name] = {};
+      const t = b.social?.facebook?.tokens || {};
+      const ig = b.social?.instagram?.tokens || {};
+      r.saved = { facebook: Object.keys(t), instagram: Object.keys(ig), same_token: t.META_ACCESS_TOKEN === ig.META_ACCESS_TOKEN };
+      const token = t.META_ACCESS_TOKEN;
+      if (!token) { r.connected = false; continue; }
+      const get = async (path: string, tok = token) => {
+        try {
+          const d: any = await (await fetch(`https://graph.facebook.com/v25.0/${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(tok)}`, { signal: AbortSignal.timeout(20_000) })).json();
+          return d.error ? { error: String(d.error.message).slice(0, 140) } : d;
+        } catch { return { error: 'request failed' }; }
+      };
+      const dbg = (await get(`debug_token?input_token=${encodeURIComponent(token)}`)).data || {};
+      r.token = { app: dbg.application, app_id: dbg.app_id, type: dbg.type, valid: dbg.is_valid, expires: day(dbg.expires_at), data_access_expires: day(dbg.data_access_expires_at), scopes: dbg.scopes };
+      const pg = await get(`${t.META_PAGE_ID}?fields=name,username,is_published,category,fan_count,instagram_business_account{username,media_count,followers_count}`);
+      r.page = pg;
+      if (loginApp && !out.dashboard_login_app.name) out.dashboard_login_app = { id: loginApp, ...(await get(`${loginApp}?fields=name`)) };
+      const by: any = {};
+      let path = `${t.META_PAGE_ID}/published_posts?fields=created_time,application,is_hidden,status_type&limit=50`;
+      const posts = await get(path);
+      if (posts.error) r.posts_error = posts.error;
+      for (const p of posts.data || []) {
+        const k = `${p.application?.name || 'no app shown'}${p.is_hidden ? ' (hidden)' : ''}`;
+        const d = String(p.created_time).slice(0, 10);
+        const o = by[k] ||= { n: 0, first: d, last: d };
+        o.n++; if (d < o.first) o.first = d; if (d > o.last) o.last = d;
+      }
+      r.publishers = by;
+      r.subscribed_apps = ((await get(`${t.META_PAGE_ID}/subscribed_apps`)).data || []).map((x: any) => x.name);
+      const sch = await get(`${t.META_PAGE_ID}/scheduled_posts?fields=scheduled_publish_time&limit=25`);
+      r.scheduled_on_facebook = sch.error || (sch.data || []).length;
+    }
+    res.json(out);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
 // Read only: which Meta app published each dashboard post (name and id, never tokens),
 // so we know which posts become public when an app is switched to Live.
 app.get('/api/cron/post-apps', async (_req: any, res: any) => {

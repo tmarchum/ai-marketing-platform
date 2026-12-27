@@ -7,7 +7,7 @@ on:
         description: Which job to run
         required: true
         type: choice
-        options: [media-fill, learning, metrics, hide-old-posts-test, hide-old-posts, post-apps, show-posts]
+        options: [media-fill, learning, metrics, hide-old-posts-test, hide-old-posts, post-apps, show-posts, fb-audit]
 
 jobs:
   run:
