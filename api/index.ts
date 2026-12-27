@@ -2130,7 +2130,7 @@ const hideOldPosts = (max: number) => async (_req: any, res: any) => {
       .eq('status', 'published').not('fb_post_id', 'is', null).lt('published_at', '2026-12-26T22:00:00Z')
       .order('published_at', { ascending: false }).limit(500);
     if (error) throw error;
-    const todo = (rows || []).filter((p: any) => !p.performance?.fb_hidden_at).slice(0, max);
+    const todo = (rows || []).filter((p: any) => !p.performance?.fb_hidden_at && !p.performance?.fb_show_requested).slice(0, max);
     const out: any = { hidden: 0, failed: 0, ids: [], errors: {} as Record<string, number> };
     const started = Date.now();
     const one = async (p: any) => {
@@ -2163,6 +2163,34 @@ const hideOldPosts = (max: number) => async (_req: any, res: any) => {
     res.json({ ...out, considered: todo.length });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 };
+// Puts back on the page only the hidden posts the owner asked for (performance.fb_show_requested).
+app.get('/api/cron/show-posts', async (_req: any, res: any) => {
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  try {
+    const { data: rows, error } = await sb.from('content_posts').select('id, business_name, fb_post_id, performance')
+      .eq('performance->>fb_show_requested', 'true').not('performance->>fb_hidden_at', 'is', null).limit(20);
+    if (error) throw error;
+    const { data: businesses } = await sb.from('businesses').select('name, social');
+    const out: any[] = [];
+    for (const p of rows || []) {
+      const t: any = businesses?.find((b: any) => b.name === p.business_name)?.social?.facebook?.tokens || {};
+      const id = String(p.fb_post_id).includes('_') ? p.fb_post_id : `${t.META_PAGE_ID}_${p.fb_post_id}`;
+      const url = `https://graph.facebook.com/v25.0/${id}`;
+      try {
+        const d: any = await (await fetch(url, { method: 'POST', body: new URLSearchParams({ is_hidden: 'false', access_token: t.META_ACCESS_TOKEN || '' }), signal: AbortSignal.timeout(20_000) })).json();
+        const check: any = await (await fetch(`${url}?fields=is_hidden&access_token=${encodeURIComponent(t.META_ACCESS_TOKEN || '')}`, { signal: AbortSignal.timeout(20_000) })).json();
+        const shown = check.is_hidden === false;
+        if (shown) {
+          const { fb_hidden_at: _gone, ...rest } = p.performance as any;
+          await sb.from('content_posts').update({ performance: rest }).eq('id', p.id);
+        }
+        out.push({ id, shown, error: d.error?.message || check.error?.message });
+      } catch (e: any) { out.push({ id, shown: false, error: 'request failed' }); }
+    }
+    res.json({ posts: out });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
 // Read only: which Meta app published each dashboard post (name and id, never tokens),
 // so we know which posts become public when an app is switched to Live.
 app.get('/api/cron/post-apps', async (_req: any, res: any) => {
