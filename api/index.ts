@@ -2163,6 +2163,35 @@ const hideOldPosts = (max: number) => async (_req: any, res: any) => {
     res.json({ ...out, considered: todo.length });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 };
+// Read only: which Meta app published each dashboard post (name and id, never tokens),
+// so we know which posts become public when an app is switched to Live.
+app.get('/api/cron/post-apps', async (_req: any, res: any) => {
+  const sb = getSupabase();
+  if (!sb) return res.status(503).json({ error: 'DB not configured' });
+  try {
+    const { data: businesses } = await sb.from('businesses').select('name, social');
+    const tokens = new Map((businesses || []).map((b: any) => [b.name, b.social?.facebook?.tokens || {}]));
+    const { data: rows, error } = await sb.from('content_posts').select('business_name, fb_post_id, published_at')
+      .eq('status', 'published').not('fb_post_id', 'is', null).order('published_at').limit(500);
+    if (error) throw error;
+    const out: Record<string, any> = {};
+    const one = async (p: any) => {
+      const t: any = tokens.get(p.business_name) || {};
+      const id = String(p.fb_post_id).includes('_') ? p.fb_post_id : `${t.META_PAGE_ID}_${p.fb_post_id}`;
+      let key = '';
+      try {
+        const d: any = await (await fetch(`https://graph.facebook.com/v25.0/${id}?fields=application,is_hidden&access_token=${encodeURIComponent(t.META_ACCESS_TOKEN || '')}`, { signal: AbortSignal.timeout(20_000) })).json();
+        key = d.error ? `error: ${String(d.error.message).replace(/\d{6,}[_\d]*/g, '#').slice(0, 120)}` : `${d.application?.name || 'no app'} ${d.application?.id || ''} hidden=${d.is_hidden}`;
+      } catch { key = 'fetch failed'; }
+      key = `${p.business_name} | ${key}`;
+      const day = String(p.published_at).slice(0, 10);
+      const o = out[key] ||= { n: 0, first: day, last: day };
+      o.n++; if (day < o.first) o.first = day; if (day > o.last) o.last = day;
+    };
+    for (let i = 0; i < (rows || []).length; i += 10) await Promise.all(rows!.slice(i, i + 10).map(one));
+    res.json(out);
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
 app.get('/api/cron/hide-old-posts-test', hideOldPosts(1));
 app.get('/api/cron/hide-old-posts', hideOldPosts(500));
 
