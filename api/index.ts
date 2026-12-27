@@ -2119,7 +2119,7 @@ async function collectReach(sb: any, businesses: any[], today: string) {
 // One-off, approved by the owner on 27.12.2026: hide (never delete) every Facebook post
 // this dashboard published before that day, because many carry outdated prices and offers.
 // The -test route hides a single post, so the result can be checked before the rest.
-// Undo: POST is_hidden=false to the same post ids; each post keeps performance.fb_hidden_at.
+// Undo: POST timeline_visibility=normal to the same post ids (is_hidden is refused for the page's own posts); each post keeps performance.fb_hidden_at.
 const hideOldPosts = (max: number) => async (_req: any, res: any) => {
   const sb = getSupabase();
   if (!sb) return res.status(503).json({ error: 'DB not configured' });
@@ -2178,7 +2178,7 @@ app.get('/api/cron/show-posts', async (_req: any, res: any) => {
       const id = String(p.fb_post_id).includes('_') ? p.fb_post_id : `${t.META_PAGE_ID}_${p.fb_post_id}`;
       const url = `https://graph.facebook.com/v25.0/${id}`;
       try {
-        const d: any = await (await fetch(url, { method: 'POST', body: new URLSearchParams({ is_hidden: 'false', access_token: t.META_ACCESS_TOKEN || '' }), signal: AbortSignal.timeout(20_000) })).json();
+        const d: any = await (await fetch(url, { method: 'POST', body: new URLSearchParams({ timeline_visibility: 'normal', access_token: t.META_ACCESS_TOKEN || '' }), signal: AbortSignal.timeout(20_000) })).json();
         const check: any = await (await fetch(`${url}?fields=is_hidden&access_token=${encodeURIComponent(t.META_ACCESS_TOKEN || '')}`, { signal: AbortSignal.timeout(20_000) })).json();
         const shown = check.is_hidden === false;
         if (shown) {
