@@ -4796,7 +4796,8 @@ app.get('/api/cron/publish', async (req: any, res) => {
         taken.add(today);
 
         const igTokens = biz?.social?.instagram?.tokens;
-        if (igTokens?.META_IG_ACCOUNT_ID && mediaUrl) {
+        // fb_only: a repost of something already live on Instagram.
+        if (igTokens?.META_IG_ACCOUNT_ID && mediaUrl && !perf.fb_only) {
           const ig = await publishToInstagram(biz, post, mediaUrl, isVideo);
           if (ig.error) r.ig_error = ig.error;
           if (ig.id) r.ig_post_id = ig.id;
