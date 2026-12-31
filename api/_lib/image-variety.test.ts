@@ -261,3 +261,11 @@ test('cinema prompt keeps the screen and sightline rules', () => {
   assert.match(g.reinforcement, /Nothing stands between the audience and the screen/);
   assert.ok(g.checks.some(c => /inflatable screen/.test(c)));
 });
+
+test('hidonaim: a post about staying near the office is never set on the beach', () => {
+  for (const last of ['beach', 'city-center', 'neighborhood', 'park']) {
+    const recent = [{ v: 1, source: 'generated', theme: 'team-day', audience: 'employees', location: last, timeOfDay: 'afternoon', shot: 'phone', signature: 'x', composition: `${last}|afternoon|phone` }] as any;
+    const { generated } = pickImagePlan({ catalog: HIDONAIM_CATALOG, postText: 'גיבוש צוות קרוב למשרד, בלי נסיעות', recent });
+    assert.ok(['city-center', 'neighborhood'].includes(generated.scene.location));
+  }
+});

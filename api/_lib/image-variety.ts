@@ -81,6 +81,8 @@ const FORBIDDEN = 'a stone-paved pedestrian street at sunset or golden hour, kid
 // אירוע קהילתי, שבוע הספר, פסטיבל שכונה, יום הולדת, בר מצווה, שבת תנועה, גיבוש צוות, ערב קיץ.
 export const HIDONAIM_CATALOG: Catalog = {
   key: 'hidonaim',
+  // Only posts that promise "near the office, no travel" pin the place; the rest keep rotating.
+  placeFromText: true,
   constraints: ALWAYS,
   forbiddenLook: FORBIDDEN,
   burnedPairs: [
@@ -195,10 +197,10 @@ export const HIDONAIM_CATALOG: Catalog = {
       []),
     dim('city-center', 'a city center',
       'An Israeli city center in open daylight: a square or wide sidewalk, low buildings, shopfronts present but every sign blurred beyond reading. Not an alley and not sunset.',
-      []),
+      ['משרד', 'בלי נסיעות', 'ללא נסיעות']),
     dim('neighborhood', 'a residential neighborhood',
       'A residential Israeli neighborhood in open daylight: a courtyard path or sidewalk beside limestone apartment blocks, a small garden. Not a view straight down a stone street into the sun.',
-      []),
+      ['משרד', 'בלי נסיעות', 'ללא נסיעות']),
   ],
   times: [
     dim('morning', 'early morning',
